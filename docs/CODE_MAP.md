@@ -861,6 +861,12 @@ Planned in 1.1; the table is filled as each item lands.
 - `.github/workflows/translate-image.yml` runs the ignored `check_message_menu_image` test against hash-checked official Stable and Canary packages using `PHOENIX_EXE`. [Image results](https://github.com/T3M4Z/phoecord/actions/runs/50631309930) cover record size, builder targets, icon layout, row and text. They do not prove insertion, glyph availability, callback delivery or repaint.
 - `.github/workflows/translate-rc.yml` packages the Windows preview. `scripts/package/translate.ru.md` is the [Russian test guide](../scripts/package/translate.ru.md). `scripts/package/translate-diagnostics.ps1` counts fixed markers locally.
 
+### Translate Native RC3
+
+`translate.rs` resolves local names from gateway events, shields tokens before provider calls and computes whether content can be shown alone. The IPC result carries a default-false `replaceable` flag. No additional copy of the original is sent. `hooks/row_ui.rs` also requires a known headerless body, available builders and an owned element slot. It composes text and a caption for one frame. A later render uses Phoenix’s original element after dismissal. Unsupported rows retain the RC2 card.
+
+`quickTranslate` controls the row hover action independently of `replaceText`. Both default on for Translate. The existing row dispatcher routes translation through the menu sink and dismissal through the local and remote models. The experimental hover bar hook remains disabled by default. In grow menus the loader checks the Action layout and requires two native separator tags before adding payload-free boundaries. The [image check](https://github.com/T3M4Z/phoecord/actions/runs/50662368610) validates action layout and context offsets. The grow helper cannot identify the separator statically. Live checks are in `scripts/package/translate.ru.md`.
+
 ### Translate Native RC2
 
 The menu builder receives its own selected message in its second argument. On Windows x64 the grow hook saves this argument before calling the builder and inserts records into the completed vector. The record layout selects the exact context offsets. [Upstream #1186](https://github.com/Nanda070/phoecord/issues/1186) also affected ExpressionManager. For 0x220 records both [tested images](https://github.com/T3M4Z/phoecord/actions/runs/50656111170) read channel and message at +0x90 and +0x98. Older supported layouts retain +0x80 and +0x88. A missing pair suppresses insertion. Row render history supplies neither identifier.

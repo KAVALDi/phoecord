@@ -19,6 +19,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 
+- Translate Native RC3 (fork). Separate the existing Translate and Hide actions when native separators are available. Add configurable frame-local replacement on plain follow-up rows, a reversible hover action and local text rendering for mentions and emoji. Keep the card for complex rows.
 - Translate Native RC2 (fork). Adopt upstream #1186 for the 2.0.101989 message menu context. Reject stale actions when the menu target changes and report insertion and redraw stages separately for the current session.
 
 - Text fields are back on Windows Stable 2.0.101989: the Plugins page's "Search plugins" box and the inputs of plugin windows (PinDMs' "New Category" name). The locator took a `SharedString` clone for `FieldState::value` and then found no `Entity<FieldState>::read` handed to it, so `loader.log` said `settings page: no text fields (element_input_read: Entity<FieldState>::read matched 0 times ...)` and `modal: no text fields (...)`; now a `value` is kept only together with a read copy whose result goes straight into it (`phoecord sigs`: `element_input_value` `0xb35e1c0`, `element_input_read` `0x42b555c`). The field's layout is unchanged on that build. Not checked live.

@@ -39,6 +39,13 @@ Write-Counts $loader ([ordered]@{
     anchor_missing = "message menu's anchor holds no ids"
     prepared_icon = 'translate: menu action prepared with icon'
     prepared_no_icon = 'translate: menu action prepared without icon'
+    section_prepared = 'translate: native section prepared'
+    quick_click = 'translate: row translate clicked'
+    row_dismiss = 'translate: row dismiss clicked'
+    inline_placed = 'translate: inline result placed'
+    card_header = 'translate: card preserves author header'
+    card_unknown = 'translate: card header unknown'
+    card_body = 'translate: card preserves body'
     translate_added = 'translate: translate record appended'
     dismiss_added = 'translate: dismiss record appended'
     stale_ignored = 'message menu: stale callback ignored'
