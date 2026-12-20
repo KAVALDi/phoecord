@@ -794,3 +794,40 @@ fn switch_row(ix: &Index<'_>) -> Found<SwitchRow> {
         on_change: switch.on_change,
     })
 }
+
+/// Check a local desktop image without loading or executing its code.
+#[cfg(all(test, feature = "file"))]
+#[test]
+#[ignore = "requires PHOENIX_EXE"]
+fn check_message_menu_image() {
+    let path = std::env::var("PHOENIX_EXE").unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let file = crate::file::BinaryFile::parse(&path, &data).unwrap();
+    let ix = Index::new(file.image(), file.desktop_isa().unwrap());
+    let t = crate::targets::Targets::locate(&ix);
+    let has = |key: &str| {
+        t.table
+            .iter()
+            .any(|(name, r)| name == key && r.as_ref().is_ok_and(|&v| v != 0))
+    };
+    let l = &t.layouts;
+    let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
+    let push = has("message_menu_push");
+    let build = has("message_menu_build_call");
+    let icon = l.menu_icon.is_ok();
+    let row = l.message_row.is_ok();
+    let text = has("element_text");
+    let grows = l.menu_push_grows.as_ref().ok();
+    println!(
+        "menu-check size={size:#x} push={push} build={build} grows={grows:?} icon={icon} row={row} text={text}"
+    );
+    assert!(
+        matches!(size, 0x210 | 0x218 | 0x220)
+            && push
+            && build
+            && grows.is_some()
+            && row
+            && text
+            && icon
+    );
+}

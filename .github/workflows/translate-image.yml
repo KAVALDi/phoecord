@@ -1,0 +1,50 @@
+name: Translate native menu image check
+on:
+  push:
+    branches: [feat/translate-native]
+    paths:
+      - .github/workflows/translate-image.yml
+      - crates/phoecord-sigs/src/table.rs
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'T3M4Z/phoecord'
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, canary]
+    env:
+      CLIENT_CHANNEL: ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read the official Windows package using the project build watch
+        run: |
+          pip install brotli
+          python - <<'PY'
+          from scripts import discord_watch as watch
+          import os, hashlib
+          info = watch.latest(os.environ["CLIENT_CHANNEL"])
+          if not info:
+              raise SystemExit("::error::Stable manifest unavailable")
+          version,url,expected = info
+          print(f"::notice::Windows {os.environ['CLIENT_CHANNEL']} {version}", flush=True)
+          package = watch.get(url)
+          if hashlib.sha256(package).hexdigest() != expected:
+              raise SystemExit("::error::Unexpected package digest")
+          path = watch.unpack_client(package, os.environ["RUNNER_TEMP"] + "/image")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print(f"PHOENIX_EXE={path}", file=out)
+          PY
+      - name: Check menu and row locators without executing the client
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set -o pipefail
+          cargo test --locked -p phoecord-sigs --features file --lib check_message_menu_image -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/report" || status=$?
+          grep '^menu-check ' "$RUNNER_TEMP/report" | sed 's/^/::notice::/' || true
+          exit "${status:-0}"
