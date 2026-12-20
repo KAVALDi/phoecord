@@ -63,7 +63,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-pub const PLUGIN_ID: &str = "translate";
+const PLUGIN_ID: &str = "translate";
+/// Identity used by the loader when filtering native message menu actions.
+pub const ID: &str = PLUGIN_ID;
 const HOST: &str = "translate-pa.googleapis.com";
 /// Vencord's "some google API key".
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
@@ -1937,7 +1939,7 @@ mod tests {
         model.show_in_rows();
         let mut h = Rec::default().answer_fetch(
             "GET",
-            &url("auto", "en", "Bonjour __PC0__ __PC1__ __PC2__"),
+            &url("auto", "en", "Bonjour%20__PC0__%20__PC1__%20__PC2__"),
             200,
             r#"{"translation":"Hello __PC0__ __PC1__ __PC2__","sourceLanguage":"fr"}"#,
         );

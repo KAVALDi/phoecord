@@ -13,7 +13,7 @@
 1. Скачайте ZIP и SHA256SUMS в одну папку. Закройте Phoenix через значок в трее и завершите старый процесс PhoeCord. Сохраните прежнюю сборку и резервную копию настроек. Выполните в PowerShell из папки загрузки.
 
 ```powershell
-$zip = 'phoecord-translate-native-1.4.0-rc.1-windows-x86_64.zip'
+$zip = 'phoecord-translate-native-1.4.0-rc.1-build.2-windows-x86_64.zip'
 $line = Get-Content .\SHA256SUMS | Where-Object { $_.EndsWith($zip) }
 if (-not $line -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne ($line -split '\s+')[0]) { throw 'SHA256 mismatch' }
 Expand-Archive -LiteralPath $zip -DestinationPath .\Translate-RC1

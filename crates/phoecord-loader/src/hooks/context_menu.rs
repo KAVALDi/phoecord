@@ -2223,7 +2223,7 @@ fn offered(slot: &Slot, click: &MenuClick, grouped: bool) -> bool {
         _ => None,
     };
     if let MenuClick::Message { message_id, .. } = click
-        && slot.plugin == phoecord_plugins::translate::PLUGIN_ID
+        && slot.plugin == phoecord_plugins::translate::ID
         && !phoecord_plugins::translate::shared_translations().offers(&slot.entry, *message_id)
     {
         return false;
@@ -2781,7 +2781,7 @@ extern "C" fn on_click(value: *const u64, _event: usize, window: usize, app: usi
                 pin_dms::shared_pins().click_now(&slot.entry, user_id, guild_id, channel_id);
             }
             let sink = state.sink.clone();
-            if slot.plugin == phoecord_plugins::translate::PLUGIN_ID
+            if slot.plugin == phoecord_plugins::translate::ID
                 && matches!(
                     slot.entry.as_str(),
                     phoecord_plugins::translate::MENU_TRANSLATE
@@ -3014,8 +3014,8 @@ mod tests {
             channel_id: 8,
             message_id,
         };
-        let ask = slot(translate::PLUGIN_ID, translate::MENU_TRANSLATE);
-        let hide = slot(translate::PLUGIN_ID, translate::MENU_DISMISS);
+        let ask = slot(translate::ID, translate::MENU_TRANSLATE);
+        let hide = slot(translate::ID, translate::MENU_DISMISS);
         model.put(
             id,
             MessageTranslation::Translated {
