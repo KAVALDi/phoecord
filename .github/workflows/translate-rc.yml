@@ -13,8 +13,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.1
-      SOURCE: b1a3cd496f03575baa21634022a05a8495119ada
+      TAG: translate-native-1.4.0-rc.1-build.2
+      SOURCE: 3275d2f93d38ef9a52732d70929f0dd574a767d6
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
