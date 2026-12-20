@@ -1,11 +1,11 @@
-name: Translate Native RC1 Windows
+name: Translate Native RC2 Windows
 on:
   push:
     branches: [feat/translate-native]
     paths: [.github/workflows/translate-rc.yml]
 permissions:
   contents: read
-concurrency: translate-native-rc1
+concurrency: translate-native-rc2
 jobs:
   package:
     if: github.repository == 'T3M4Z/phoecord'
@@ -13,8 +13,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.1-build.2
-      SOURCE: 3275d2f93d38ef9a52732d70929f0dd574a767d6
+      TAG: translate-native-1.4.0-rc.2-build.2
+      SOURCE: 2353be64cfb428541469760dd2fcec38c8498f08
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
@@ -27,9 +27,28 @@ jobs:
         shell: pwsh
         run: |
           $log = Join-Path $env:RUNNER_TEMP sample.log
-          @('translate: native message menu clicked','private sample','translate: translation ready') | Set-Content $log
-          $out = & ./scripts/package/translate-diagnostics.ps1 -Log $log
-          if (($out -notmatch '^[a-z_]+=[0-9]+$') -or $out -notcontains 'native_click=1' -or $out -notcontains 'ready=1') { throw 'Unexpected report' }
+          $proxy = Join-Path $env:RUNNER_TEMP sample-proxy.log
+          @(
+            '[1609459199.000] [pid 3] phoecord-loader 1 started in old'
+            '[1609459199.010] [pid 3] context menu: no menu layout'
+            '[1609459200.000] [pid 5] phoecord-loader 1 started in private'
+            '[1609459201.010] [pid 3] translate: native message menu clicked'
+            '[1609459202.010] [pid 5] translate: native message menu clicked'
+            '[1609459203.010] [pid 5] translate: translate record appended'
+          ) | Set-Content $log
+          @(
+            '2020-12-31T23:59:59.000000Z INFO translate: translation ready'
+            '2021-01-01T00:00:03.100000Z INFO translate: translation ready'
+          ) | Set-Content $proxy
+          $out = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog $proxy
+          if ($out -notmatch '^[a-z_]+=[0-9]+$') { throw 'Unexpected report' }
+          foreach ($check in 'layout_missing=0','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
+            if ($out -notcontains $check) { throw "Missing $check" }
+          }
+          $short = & ./scripts/package/translate-diagnostics.ps1 -Log $log -Tail 1
+          if ($short -ne 'session_found=0') { throw 'Missing start not handled' }
+          $absent = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog "$proxy.none"
+          if ($absent -notcontains 'proxy_session=0') { throw 'Missing proxy not handled' }
       - name: Test Translate, menu routing and message rows
         shell: bash
         run: |
@@ -64,7 +83,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          endpoint="repos/$GITHUB_REPOSITORY/releases/490054682"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/490242205"
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
