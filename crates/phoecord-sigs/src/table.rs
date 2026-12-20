@@ -814,6 +814,10 @@ fn check_message_menu_image() {
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
     let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
     let pair = (menu.channel_id_offset, menu.message_id_offset);
+    println!(
+        "menu-check action={} separator={:?}",
+        menu.layout.action_tag, menu.separator_tag
+    );
     let callers = ix.call_sites(menu.build_fn);
     let base = ix.image.pdata.unwrap().image_base;
     // The user's logged return site is evidence for this fixture only.
