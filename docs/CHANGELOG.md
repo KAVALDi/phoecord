@@ -19,6 +19,8 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 
+- Translate Native RC2 (fork). Adopt upstream #1186 for the 2.0.101989 message menu context. Reject stale actions when the menu target changes and report insertion and redraw stages separately for the current session.
+
 - Text fields are back on Windows Stable 2.0.101989: the Plugins page's "Search plugins" box and the inputs of plugin windows (PinDMs' "New Category" name). The locator took a `SharedString` clone for `FieldState::value` and then found no `Entity<FieldState>::read` handed to it, so `loader.log` said `settings page: no text fields (element_input_read: Entity<FieldState>::read matched 0 times ...)` and `modal: no text fields (...)`; now a `value` is kept only together with a read copy whose result goes straight into it (`phoecord sigs`: `element_input_value` `0xb35e1c0`, `element_input_read` `0x42b555c`). The field's layout is unchanged on that build. Not checked live.
 - Server menu on Windows Stable 2.0.101989: right-clicking a server shows the PhoeCord submenu again. Its records grew to 0x4b0 bytes (submenu flag `+0x49f`, clickable `+0x4a4`, disabled `+0x49e`, id and label where they were), read from its code; `loader.log` said `server menu off (... its records are 0x4b0 bytes, a size no build was read with)`. Not checked live.
 - NoPendingCount (`hideFriendRequestsCount`) on Windows Stable 2.0.101989: the Home button's count and badge add the friend requests up themselves there, so the switch was off (`the Home count does not call the friend requests count`); their own capped sum now answers 0 too, beside the counter. Not checked live.
