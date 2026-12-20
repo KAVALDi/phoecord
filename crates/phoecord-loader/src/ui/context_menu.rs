@@ -1314,7 +1314,8 @@ mod tests {
         let (c, m) = (1_219_803_441_186_996_275_u64, 1_574_877_017_390_981_191_u64);
         let both = move |a: usize| match a - ctx {
             0x80 | 0x90 => Some(c as usize),
-            0x88 | 0x98 => Some(m as usize + 1),
+            0x88 => Some(m as usize),
+            0x98 => Some(m as usize + 1),
             _ => None,
         };
         assert_eq!(
