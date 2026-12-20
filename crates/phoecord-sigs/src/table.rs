@@ -829,6 +829,10 @@ fn check_message_menu_image() {
     );
     if std::env::var("CLIENT_VERSION").as_deref() == Ok("2.0.101989") {
         assert!(reported);
+        assert_eq!(size, 0x220);
+    }
+    if size == 0x220 {
+        assert_eq!(pair, (0x90, 0x98));
     }
     let push = has("message_menu_push");
     let build = has("message_menu_build_call");

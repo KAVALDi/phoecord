@@ -57,9 +57,6 @@ impl BuildContext {
         channel: 0x90,
         message: 0x98,
     };
-    /// Every layout a build was read with, tried in turn when a build's own misses (a build
-    /// nobody read yet may keep either).
-    pub const KNOWN: [BuildContext; 2] = [BuildContext::UP_TO_101652, BuildContext::FROM_101989];
 }
 
 /// Where the ids sit in a native anchor entry's click handler: offsets into its closure (the value
@@ -243,19 +240,6 @@ pub fn read_target_at(
         channel_id,
         message_id,
     })
-}
-
-/// The channel and message ids from the build context at `ctx`: where the build's layout `first`
-/// keeps them, else where another build does ([`BuildContext::KNOWN`]), with the layout they were
-/// read at; `None` when no layout holds two snowflakes.
-pub fn read_target(
-    ctx: usize,
-    first: BuildContext,
-    word: impl Fn(usize) -> Option<usize>,
-) -> Option<(MenuTarget, BuildContext)> {
-    std::iter::once(first)
-        .chain(BuildContext::KNOWN.into_iter().filter(|c| *c != first))
-        .find_map(|at| read_target_at(ctx, at, &word).map(|t| (t, at)))
 }
 
 /// The 16 inline bytes of an element id: its length, then the bytes, zero padded. `None` when the
@@ -1259,17 +1243,18 @@ mod tests {
         let (c, m) = (1219803441186996275, 1574877017390981191);
         let old = BuildContext::UP_TO_101652;
         assert_eq!(
-            read_target(ctx, old, mem(c, m)),
-            Some((
-                MenuTarget {
-                    channel_id: c,
-                    message_id: m
-                },
-                old
-            ))
+            read_target_at(ctx, old, mem(c, m)),
+            Some(MenuTarget {
+                channel_id: c,
+                message_id: m
+            })
         );
-        assert_eq!(read_target(ctx, old, mem(c, 0x20)), None, "not a snowflake");
-        assert_eq!(read_target(ctx, old, |_| None), None, "unreadable");
+        assert_eq!(
+            read_target_at(ctx, old, mem(c, 0x20)),
+            None,
+            "not a snowflake"
+        );
+        assert_eq!(read_target_at(ctx, old, |_| None), None, "unreadable");
     }
 
     /// A build context as Stable 2.0.101989's message menu builder gets it (#1186): a pointer at
@@ -1299,14 +1284,15 @@ mod tests {
             channel_id: c,
             message_id: m,
         };
+        assert_eq!(read_target_at(ctx, LAYOUT_101989.context, mem), Some(want));
+        // A plausible pair elsewhere must not rescue a missing context.
         assert_eq!(
-            read_target(ctx, LAYOUT_101989.context, &mem),
-            Some((want, BuildContext::FROM_101989))
-        );
-        // A build whose layout says the old offsets still finds them where 101989 keeps them.
-        assert_eq!(
-            read_target(ctx, BuildContext::UP_TO_101652, &mem),
-            Some((want, BuildContext::FROM_101989))
+            read_target_at(ctx, LAYOUT_101989.context, |a| match a - ctx {
+                0x80 => Some(c as usize),
+                0x88 => Some(m as usize),
+                _ => None,
+            }),
+            None
         );
     }
 
@@ -1331,10 +1317,18 @@ mod tests {
             0x88 | 0x98 => Some(m as usize + 1),
             _ => None,
         };
-        let old = read_target(ctx, BuildContext::UP_TO_101652, both).map(|(_, at)| at);
-        assert_eq!(old, Some(BuildContext::UP_TO_101652));
-        let new = read_target(ctx, BuildContext::FROM_101989, both).map(|(_, at)| at);
-        assert_eq!(new, Some(BuildContext::FROM_101989));
+        assert_eq!(
+            read_target_at(ctx, BuildContext::UP_TO_101652, both)
+                .unwrap()
+                .message_id,
+            m
+        );
+        assert_eq!(
+            read_target_at(ctx, BuildContext::FROM_101989, both)
+                .unwrap()
+                .message_id,
+            m + 1
+        );
     }
 
     #[test]

@@ -1045,7 +1045,8 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
         };
         let mark = self.source.mark(id);
         let translation = self.source.translation(id);
-        if matches!(translation, Some(MessageTranslation::Translated { .. })) {
+        let ready = matches!(translation, Some(MessageTranslation::Translated { .. }));
+        if ready {
             static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             log_once(&SEEN, "translate: message row received translated text");
         }
@@ -1092,24 +1093,12 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
             {
                 Some(entity) => {
                     if inner.entities.get(&id) != Some(&entity) {
-                        log_once(
-                            &ENTITY_LOGGED,
-                            &format!(
-                                "message rows: entity {entity:#x} recorded for message {id} (cx {:#x})",
-                                call.cx
-                            ),
-                        );
+                        log_once(&ENTITY_LOGGED, "message rows: entity recorded");
                     }
                     inner.note_entity(id, entity);
                 }
                 None => {
-                    log_once(
-                        &NO_ENTITY_LOGGED,
-                        &format!(
-                            "message rows: no entity for message {id} (cx {:#x})",
-                            call.cx
-                        ),
-                    );
+                    log_once(&NO_ENTITY_LOGGED, "message rows: no entity for row");
                 }
             }
             if call.window != 0 {
@@ -1163,6 +1152,7 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
         // 2.0.101321, 2026-12-13).
         let edits = plan.edits.take();
         let translation = plan.translation.take();
+        let has_result = ready && translation.is_some();
         // A deleted message's pictures are under the row's cover ([`Composed::cover`], pushed
         // into PhoeCord's own root below): none is wrapped where the client keeps it. A picture
         // wrapped in its slot here crashed the client ("must call prepaint before paint",
@@ -1243,7 +1233,21 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
             pinned: (!pinned.is_empty()).then_some((&pinned[..], BUTTON_AT)),
         };
         // SAFETY: as above. A refusal leaves the row as the client drew it.
-        let _ = unsafe { self.builders.compose(&self.memory, call.out, &composed) };
+        let composed = unsafe { self.builders.compose(&self.memory, call.out, &composed) };
+        if has_result {
+            static PLACED: AtomicBool = AtomicBool::new(false);
+            static FALLBACK: AtomicBool = AtomicBool::new(false);
+            static MISSED: AtomicBool = AtomicBool::new(false);
+            if translation.is_none() {
+                log_once(&PLACED, "translate: result inserted after body");
+            } else if matches!(composed, Ok(true))
+                && below.len() == usize::from(edits.is_some()) + 1 + plan.below.len()
+            {
+                log_once(&FALLBACK, "translate: result composed below row");
+            } else {
+                log_once(&MISSED, "translate: result placement unconfirmed");
+            }
+        }
         if moving && let Some(frames) = self.frames {
             // SAFETY: the client's own functions, with this render's window and context.
             let _ = unsafe { frames.request(&self.memory, call.window, call.cx) };

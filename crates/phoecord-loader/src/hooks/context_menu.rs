@@ -195,6 +195,7 @@ pub struct HideDeleted {
 /// An entry PhoeCord made a record for once; kept for the life of the process, because the
 /// client may still hold its label and handler.
 struct Slot {
+    index: usize,
     plugin: String,
     entry: String,
     label: &'static str,
@@ -309,9 +310,54 @@ const MAX_GROUPS: usize = 64;
 static STATE: OnceLock<State> = OnceLock::new();
 /// The build function of the message menu (the old target of the patched `call`).
 static BUILDER: AtomicUsize = AtomicUsize::new(0);
-/// The ids of the last message menu built (0: unknown).
-static CHANNEL: AtomicU64 = AtomicU64::new(0);
-static MESSAGE: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    // One coherent snapshot from this builder call, never a row render.
+    static BUILD_TARGET: std::cell::Cell<Option<layout::MenuTarget>> = const { std::cell::Cell::new(None) };
+}
+
+/// The client may retain a handler after another message's menu is built.
+/// Give each (action, channel, message) an immutable identity using the same
+/// pinned Rc layout as refresh(). Never recycle a live pointer for a new
+/// target. Rebuilding the same menu each frame allocates nothing here.
+#[derive(Default)]
+struct MessageHandlers(std::collections::BTreeMap<(usize, u64, u64), usize>);
+
+impl MessageHandlers {
+    fn handler(&mut self, rc: usize, index: Option<usize>, click: MenuClick) -> Option<usize> {
+        let MenuClick::Message {
+            channel_id,
+            message_id,
+        } = click
+        else {
+            return Some(rc);
+        };
+        let key = (rc, channel_id, message_id);
+        if let Some(&known) = self.0.get(&key) {
+            return Some(known);
+        }
+        let index = index?;
+        if self.0.len() >= 65536 {
+            return None;
+        }
+        let pinned = Box::leak(Box::new([1u64 << 40, 1 << 40, index as u64, 0]));
+        let addr = pinned.as_ptr() as usize;
+        self.0.insert(key, addr);
+        Some(addr)
+    }
+}
+
+fn handler_for(rc: usize, index: Option<usize>, click: MenuClick) -> Option<usize> {
+    if !matches!(click, MenuClick::Message { .. }) {
+        return Some(rc);
+    }
+    static HANDLERS: OnceLock<Mutex<MessageHandlers>> = OnceLock::new();
+    HANDLERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .ok()?
+        .handler(rc, index, click)
+}
+
 /// Where this build's message menu build context keeps the channel and message ids
 /// ([`layout::BuildContext`], set by [`prepare`]).
 static CONTEXT_CHANNEL_AT: AtomicUsize = AtomicUsize::new(layout::CONTEXT_CHANNEL);
@@ -432,6 +478,10 @@ const LOG_PANE: u32 = 1 << 22;
 #[cfg_attr(not(windows), allow(dead_code))]
 const LOG_FIRST_DM: u32 = 1 << 23;
 const LOG_TARGET_AT: u32 = 1 << 24;
+const LOG_TRANSLATE_OFFER: u32 = 1 << 25;
+const LOG_TRANSLATE_APPEND: u32 = 1 << 26;
+const LOG_DISMISS_APPEND: u32 = 1 << 27;
+const LOG_HANDLERS_FULL: u32 = 1 << 28;
 
 /// How often the entry list is asked for again (plugins turned on or off, a language change).
 const REFRESH: Duration = Duration::from_secs(3);
@@ -986,6 +1036,7 @@ fn refresh() {
                     _ => None,
                 };
                 let s = Arc::new(Slot {
+                    index,
                     plugin: item.plugin,
                     entry: item.entry,
                     label: Box::leak(item.label.into_boxed_str()),
@@ -1774,6 +1825,10 @@ fn remember_user(user: u64, guild: u64) {
 extern "C" fn on_build(ctx: usize, pair: usize) {
     count_call(CALL_BUILD);
     let Some(state) = STATE.get() else { return };
+    BUILD_TARGET.set(None);
+    if let Ok(mut current) = state.current.lock() {
+        current[kind_index(MenuKind::Message)] = None;
+    }
     state.breaker.guard(
         &state.log,
         || (),
@@ -1785,30 +1840,17 @@ extern "C" fn on_build(ctx: usize, pair: usize) {
                 channel: CONTEXT_CHANNEL_AT.load(Ordering::Relaxed),
                 message: CONTEXT_MESSAGE_AT.load(Ordering::Relaxed),
             };
-            let target = layout::read_target(ctx, first, |a| ProcessMemory.word(a));
-            let (c, m) = target.map_or((0, 0), |(t, _)| (t.channel_id, t.message_id));
-            match target {
-                None => once(state, LOG_NO_TARGET, || {
-                    format!(
-                        "context menu: the message menu's build context holds no channel/message ids (at +{:#x}/+{:#x} nor another build's)",
-                        first.channel, first.message
-                    )
-                }),
-                Some((_, at)) => once(state, LOG_TARGET_AT, || {
-                    format!(
-                        "context menu: the message menu's channel and message ids read at build context +{:#x}/+{:#x}{}",
-                        at.channel,
-                        at.message,
-                        if at == first {
-                            ""
-                        } else {
-                            " (not where this build's layout says)"
-                        }
-                    )
-                }),
+            let target = layout::read_target_at(ctx, first, |a| ProcessMemory.word(a));
+            if target.is_some() {
+                once(state, LOG_TARGET_AT, || {
+                    "message menu: context resolved".into()
+                });
+            } else {
+                once(state, LOG_NO_TARGET, || {
+                    "message menu: context unavailable".into()
+                });
             }
-            CHANNEL.store(c, Ordering::Relaxed);
-            MESSAGE.store(m, Ordering::Relaxed);
+            BUILD_TARGET.set(target);
             // The build call's third argument holds the chat pane's weak handle, which the
             // reply and edit commands of MessageClickActions need (2.4.18).
             if crate::hooks::message_command::shared().offer_pair(&ProcessMemory, pair) {
@@ -2130,7 +2172,7 @@ fn hide_deleted(state: &State, helper: usize, vec: usize, ret: usize) -> bool {
     let Some((index, hide)) = state.hide else {
         return false;
     };
-    let message = MESSAGE.load(Ordering::Relaxed);
+    let message = BUILD_TARGET.get().map_or(0, |t| t.message_id);
     if helper != index || message == 0 || !(hide.deleted)(message) || !in_builder(ret) {
         return false;
     }
@@ -2204,13 +2246,10 @@ fn click_of(menu: &Menu, template: &[u8]) -> Option<MenuClick> {
         });
     }
     let Some(offsets) = &menu.closure else {
-        let (c, m) = (
-            CHANNEL.load(Ordering::Relaxed),
-            MESSAGE.load(Ordering::Relaxed),
-        );
-        return (c != 0 && m != 0).then_some(MenuClick::Message {
-            channel_id: c,
-            message_id: m,
+        let target = BUILD_TARGET.get()?;
+        return Some(MenuClick::Message {
+            channel_id: target.channel_id,
+            message_id: target.message_id,
         });
     };
     let rc = usize::from_le_bytes(
@@ -2476,6 +2515,18 @@ fn append_from(state: &State, menu: &Menu, vec: usize, template_at: Option<usize
         .iter()
         .filter(|s| !menu.dispatched && s.menu == menu.kind && offered(s, &click, sub.is_some()))
         .collect();
+    let action = entries
+        .iter()
+        .find(|s| s.plugin == phoecord_plugins::translate::ID && s.menu == MenuKind::Message);
+    if let Some(slot) = action {
+        once(state, LOG_TRANSLATE_OFFER, || {
+            if slot.icon.is_some() {
+                "translate: menu action prepared with icon".into()
+            } else {
+                "translate: menu action prepared without icon".into()
+            }
+        });
+    }
     let rows = if sub.is_some() {
         let labels: Vec<&'static str> = entries.iter().map(|s| s.label).collect();
         layout::rows(&labels)
@@ -2491,24 +2542,24 @@ fn append_from(state: &State, menu: &Menu, vec: usize, template_at: Option<usize
     }
     for row in rows {
         let records = match row {
-            layout::Row::Entry(i) => vec![entry_record(
-                state,
-                menu,
-                look,
-                entries[i],
-                entries[i].label,
-            )],
+            layout::Row::Entry(i) => {
+                entry_record(state, menu, look, entries[i], entries[i].label, click)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            }
             layout::Row::Submenu {
                 group,
                 entries: items,
             } => {
                 let icon = entries[items[0]].icon;
-                match sub.and_then(|s| group_row(state, menu.kind, &s, look, group, icon)) {
+                match sub.and_then(|s| group_row(state, menu.kind, &s, look, group, icon, click)) {
                     Some(record) => vec![record],
                     // No row (too many groups): the group's entries flat, as before.
                     None => items
                         .iter()
-                        .map(|&i| entry_record(state, menu, look, entries[i], entries[i].label))
+                        .filter_map(|&i| {
+                            entry_record(state, menu, look, entries[i], entries[i].label, click)
+                        })
                         .collect(),
                 }
             }
@@ -2517,6 +2568,35 @@ fn append_from(state: &State, menu: &Menu, vec: usize, template_at: Option<usize
             // SAFETY: see above; `record` is a complete record of the menu's size for the call.
             unsafe { push(vec, record.as_ptr()) };
             n += 1;
+        }
+    }
+    if let Some(slot) = action
+        && LOGGED.load(Ordering::Relaxed)
+            & (if slot.entry == phoecord_plugins::translate::MENU_DISMISS {
+                LOG_DISMISS_APPEND
+            } else {
+                LOG_TRANSLATE_APPEND
+            })
+            == 0
+        && let (Some(base), Some(after)) = (mem.word(vec + 8), mem.word(vec + 0x10))
+        && after > len
+        && after <= len.saturating_add(n)
+        && (len..after).any(|i| {
+            let mut record = [0u8; ITEM_MAX];
+            i.checked_mul(size)
+                .and_then(|offset| base.checked_add(offset))
+                .is_some_and(|at| mem.read(at, &mut record[..size]))
+                && shape.id_of(&record[..size]) == Some(layout::element_id(slot.index).as_str())
+        })
+    {
+        if slot.entry == phoecord_plugins::translate::MENU_DISMISS {
+            once(state, LOG_DISMISS_APPEND, || {
+                "translate: dismiss record appended".into()
+            });
+        } else {
+            once(state, LOG_TRANSLATE_APPEND, || {
+                "translate: translate record appended".into()
+            });
         }
     }
     if menu.appends_said.fetch_add(1, Ordering::Relaxed) < APPENDS_SAID {
@@ -2575,10 +2655,17 @@ fn entry_record(
     look: &[u8],
     slot: &Slot,
     label: &'static str,
-) -> Vec<u8> {
+    click: MenuClick,
+) -> Option<Vec<u8>> {
+    let Some(rc) = handler_for(slot.rc, Some(slot.index), click) else {
+        once(state, LOG_HANDLERS_FULL, || {
+            "message menu: handler capacity reached".into()
+        });
+        return None;
+    };
     let mut record = menu.shape.build(
         look,
-        (slot.rc, state.vtable),
+        (rc, state.vtable),
         label.as_ptr() as usize,
         label.len(),
         &slot.id,
@@ -2588,7 +2675,7 @@ fn entry_record(
     {
         layout::write_icon(&mut record, icons.field, slot.icon.unwrap_or(icons.none));
     }
-    record
+    Some(record)
 }
 
 /// The submenu row of the group `name` in a `kind` menu: a Submenu record made from `look` (a
@@ -2602,6 +2689,7 @@ fn group_row(
     look: &[u8],
     name: &'static str,
     icon: Option<u16>,
+    click: MenuClick,
 ) -> Option<Vec<u8>> {
     let group = {
         let mut groups = state.groups.lock().unwrap_or_else(|e| e.into_inner());
@@ -2635,7 +2723,10 @@ fn group_row(
     let icon = state.icons.as_ref().map(|i| icon.unwrap_or(i.none));
     let record = shape.build(
         look,
-        (group.rc, state.group_vtable),
+        (
+            handler_for(group.rc, Some(group.index), click)?,
+            state.group_vtable,
+        ),
         (name.as_ptr() as usize, name.len()),
         &group.id,
         icon,
@@ -2674,7 +2765,22 @@ extern "C" fn build_group(out: usize, value: usize) -> usize {
 fn fill_group(state: &State, out: usize, value: usize) {
     let group = {
         let groups = state.groups.lock().unwrap_or_else(|e| e.into_inner());
-        groups.iter().find(|g| g.rc + 0x10 == value).cloned()
+        let current = state
+            .current
+            .lock()
+            .ok()
+            .and_then(|c| c[kind_index(MenuKind::Message)]);
+        groups
+            .iter()
+            .find(|g| {
+                let rc = if g.menu == MenuKind::Message {
+                    current.and_then(|click| handler_for(g.rc, None, click))
+                } else {
+                    Some(g.rc)
+                };
+                rc.is_some_and(|p| p + 0x10 == value)
+            })
+            .cloned()
     };
     let Some(group) = group else {
         return once(state, LOG_GROUP_EMPTY, || {
@@ -2727,7 +2833,9 @@ fn fill_group(state: &State, out: usize, value: usize) {
     let push: unsafe extern "C" fn(usize, *const u8) = unsafe { std::mem::transmute(menu.append) };
     let mut n = 0;
     for (slot, own) in items.iter().take(layout::SUBMENU_MAX) {
-        let record = entry_record(state, menu, &look, slot, own);
+        let Some(record) = entry_record(state, menu, &look, slot, own, click) else {
+            continue;
+        };
         // SAFETY: see above; `record` is a complete record of the menu's size.
         unsafe { push(out, record.as_ptr()) };
         n += 1;
@@ -2773,8 +2881,8 @@ extern "C" fn on_click(value: *const u64, _event: usize, window: usize, app: usi
         &state.log,
         || (),
         || {
-            // SAFETY: the client calls this with `self` = the value of an `RcBox` PhoeCord made in
-            // `refresh` (leaked, so always valid); its first word is the slot index.
+            // SAFETY: the client supplies the value of our pinned handler RcBox.
+            // Both refresh and MessageHandlers store the slot index first.
             let index = unsafe { *value } as usize;
             let slot = {
                 let slots = state.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -2794,6 +2902,13 @@ extern "C" fn on_click(value: *const u64, _event: usize, window: usize, app: usi
                     "context menu: a click without the menu's ids; not sent".into()
                 });
             };
+            if slot.menu == MenuKind::Message
+                && handler_for(slot.rc, None, click).and_then(|rc| rc.checked_add(16))
+                    != Some(value as usize)
+            {
+                (state.log)("message menu: stale callback ignored");
+                return;
+            }
             // PinDMs: the pin applies to PhoeCord's own pins here, so the client's next draw of
             // the DM list has it; the plugin (in the proxy) writes the store a moment later.
             // Nothing of the client's is touched from this handler (it crashed, 2026-12-10).
@@ -3021,11 +3136,31 @@ mod tests {
     }
 
     #[test]
+    fn message_menu_handlers_never_retarget_an_old_callback() {
+        let mut handlers = MessageHandlers::default();
+        let click = |channel_id, message_id| MenuClick::Message {
+            channel_id,
+            message_id,
+        };
+        let a = click(1, 2);
+        let b = click(1, 3);
+        let first = handlers.handler(12, Some(0), a).unwrap();
+        assert_eq!(handlers.handler(12, Some(0), a), Some(first));
+        assert_eq!(handlers.handler(12, None, b), None);
+        let next = handlers.handler(12, Some(0), b).unwrap();
+        assert_ne!(first, next);
+        assert_ne!(handlers.handler(12, None, click(4, 2)), Some(first));
+        assert_ne!(handlers.handler(13, Some(1), a), Some(first));
+        assert_eq!(handlers.handler(12, None, a), Some(first));
+    }
+
+    #[test]
     fn translate_menu_tracks_only_the_clicked_message() {
         use phoecord_plugins::translate::{self, MessageTranslation};
         let model = translate::shared_translations();
         let id = 700_111_000_123_456_789;
         let slot = |plugin: &str, entry: &str| Slot {
+            index: 0,
             plugin: plugin.into(),
             entry: entry.into(),
             label: "test",
@@ -3063,6 +3198,7 @@ mod tests {
     #[test]
     fn the_permissions_entry_of_a_user_menu_needs_a_server() {
         let slot = |plugin: &str, entry: &str| Slot {
+            index: 0,
             plugin: plugin.into(),
             entry: entry.into(),
             label: "label",
