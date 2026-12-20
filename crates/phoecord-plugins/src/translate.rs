@@ -106,6 +106,7 @@ pub enum MessageTranslation {
     /// Asked for, not answered yet.
     Translating,
     Translated {
+        replaceable: bool,
         text: String,
         /// The language's English name, or its code when the table has none.
         source_language: String,
@@ -137,6 +138,7 @@ struct Pending {
 
 #[derive(Clone)]
 struct CachedText {
+    replaceable: bool,
     text: String,
     from_embed: bool,
 }
@@ -153,6 +155,7 @@ struct Messages {
     /// Each user seen in a message's mentions or author, by id: the nick that replaces a
     /// `<@id>` mention in the translated text.
     users: Bounded<u64, String>,
+    names: Bounded<u64, String>,
 }
 
 /// The translations by message id: the model a UI reads.
@@ -173,6 +176,7 @@ impl Default for Translations {
                 channels: Bounded::new(CHANNELS),
                 contents: Bounded::new(CONTENTS),
                 users: Bounded::new(USERS),
+                names: Bounded::new(USERS),
             }),
             in_rows: AtomicUsize::new(0),
             generation: Mutex::new(0),
@@ -217,6 +221,13 @@ impl Translations {
                 if let Some(text) = content {
                     messages.contents.insert(id, text);
                 }
+                for channel in message
+                    .get("mention_channels")
+                    .map(Val::as_list)
+                    .unwrap_or_default()
+                {
+                    remember_name(&mut messages.names, channel);
+                }
                 for user in message
                     .get("mentions")
                     .map(Val::as_list)
@@ -240,11 +251,56 @@ impl Translations {
         }
     }
 
-    /// `text` with each known `<@id>` / `<@!id>` mention replaced by `@nick`. Unknown
-    /// mentions stay as they are.
+    // Names come from the session's own gateway stream, never a translation request.
+    fn directory(&self, event: &str, data: &Val) {
+        let mut messages = self.lock();
+        let names = &mut messages.names;
+        let mut guild = |g: &Val| {
+            for field in ["channels", "roles", "threads"] {
+                for item in g.get(field).map(Val::as_list).unwrap_or_default() {
+                    remember_name(names, item);
+                }
+            }
+        };
+        match event {
+            "READY" => {
+                for g in data.get("guilds").map(Val::as_list).unwrap_or_default() {
+                    guild(g);
+                }
+            }
+            "GUILD_CREATE" => guild(data),
+            "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+                if let Some(role) = data.get("role") {
+                    remember_name(names, role);
+                }
+            }
+            _ => remember_name(names, data),
+        }
+    }
+
     fn display_text(&self, text: &str) -> String {
+        static TOKEN: OnceLock<regex::Regex> = OnceLock::new();
+        let re = TOKEN.get_or_init(|| {
+            regex::Regex::new(r"<(@!|@&|@|#)([0-9]+)>|<a?:([a-zA-Z0-9_]+):[0-9]+>").unwrap()
+        });
         let messages = self.lock();
-        resolve_mentions(text, |id| messages.users.get(&id).cloned())
+        re.replace_all(text, |c: &regex::Captures<'_>| {
+            if let Some(name) = c.get(3) {
+                return format!(":{}:", name.as_str());
+            }
+            let (prefix, names) = match &c[1] {
+                "#" => ("#", &messages.names),
+                "@&" => ("@", &messages.names),
+                _ => ("@", &messages.users),
+            };
+            let name = c[2]
+                .parse::<u64>()
+                .ok()
+                .and_then(|id| names.get(&id))
+                .map_or("…", String::as_str);
+            format!("{prefix}{name}")
+        })
+        .into_owned()
     }
 
     /// Both entries use the existing menu transport. Only the relevant
@@ -403,6 +459,21 @@ impl Translations {
         };
         let now = message_content(message);
         let mut messages = self.lock();
+        // Discord often adds a link preview after the original text arrived.
+        // Retain that text, but keep the native body visible from now on.
+        if message.get("content").is_none() && has_media(message) {
+            if let Some(cached) = messages.contents.get_mut(&id) {
+                cached.replaceable = false;
+            }
+            if let Some(Entry {
+                shown: MessageTranslation::Translated { replaceable, .. },
+                ..
+            }) = messages.entries.get_mut(&id)
+                && std::mem::take(replaceable)
+            {
+                self.bump();
+            }
+        }
         if message.get("content").is_none()
             && (message.get("embeds").is_none()
                 || !messages.contents.get(&id).is_some_and(|c| c.from_embed))
@@ -598,6 +669,20 @@ fn auto_on(host: &dyn Host) -> bool {
         .unwrap_or(false)
 }
 
+fn has_media(m: &Val) -> bool {
+    [
+        "embeds",
+        "attachments",
+        "message_snapshots",
+        "sticker_items",
+        "components",
+    ]
+    .iter()
+    .any(|k| m.get(k).is_some_and(|v| !v.as_list().is_empty()))
+        || m.get("poll").is_some()
+        || m.get("referenced_message").is_some()
+}
+
 /// Prefer authored text, then a forwarded message. For embed-only messages
 /// select readable fields explicitly. Do not send preview URLs, authors,
 /// attachment metadata or the rest of the message object to the provider.
@@ -616,6 +701,7 @@ fn message_content(m: &Val) -> Option<CachedText> {
         return Some(CachedText {
             text: text.to_owned(),
             from_embed: false,
+            replaceable: m.str_at(&["content"]) == Some(text) && !has_media(m),
         });
     }
     let mut text = String::new();
@@ -650,6 +736,7 @@ fn message_content(m: &Val) -> Option<CachedText> {
     (!text.is_empty()).then_some(CachedText {
         text,
         from_embed: true,
+        replaceable: false,
     })
 }
 
@@ -682,34 +769,28 @@ fn remember_user(users: &mut Bounded<u64, String>, user: &Val) {
     }
 }
 
-/// Replaces each known `<@id>` or `<@!id>` mention in `text` with `@name`. Unknown mentions
-/// stay as they are.
-fn resolve_mentions(text: &str, lookup: impl Fn(u64) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("<@") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let digits = after.strip_prefix('!').unwrap_or(after);
-        let len = digits.bytes().take_while(u8::is_ascii_digit).count();
-        if len > 0 && digits[len..].starts_with('>') {
-            let token = &rest[at..rest.len() - digits.len() + len + 1];
-            let id = digits[..len].parse::<u64>().ok();
-            match id.and_then(&lookup) {
-                Some(name) => {
-                    out.push('@');
-                    out.push_str(&name);
-                }
-                None => out.push_str(token),
-            }
-            rest = &digits[len + 1..];
-            continue;
-        }
-        out.push('<');
-        rest = &rest[1..];
+/// Remember the local label of a role, thread or channel.
+fn remember_name(names: &mut Bounded<u64, String>, item: &Val) {
+    if let (Some(id), Some(name)) = (item.id_at(&["id"]), item.str_at(&["name"])) {
+        names.insert(id, name.to_owned());
     }
-    out.push_str(rest);
-    out
+}
+
+/// Plain GPUI text has no Discord Markdown parser. Keep link destinations
+/// visible, fold paired emphasis and leave code spans and bare URLs intact.
+pub fn row_text(text: &str) -> String {
+    static INLINE: OnceLock<regex::Regex> = OnceLock::new();
+    let re=INLINE.get_or_init(||regex::Regex::new(r"(?is)```.*?```|`[^`\n]*`|\[([^\]\n]+)\]\((https?://[^\s]+)\)|https?://\S+|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*").expect("inline text"));
+    re.replace_all(text, |m: &regex::Captures<'_>| {
+        if let Some(label) = m.get(1) {
+            return format!("{} ({})", label.as_str(), &m[2]);
+        }
+        (3..=5)
+            .find_map(|i| m.get(i))
+            .map_or(&m[0], |v| v.as_str())
+            .to_owned()
+    })
+    .into_owned()
 }
 
 /// The command's answer: the translation with "Translated from …", or why there is none.
@@ -899,8 +980,14 @@ impl Translate {
         };
         self.translations
             .set(id, None, MessageTranslation::Translating);
-        let raw = match self.translations.content_of(id) {
-            Some(text) => text,
+        let cached = self
+            .translations
+            .lock()
+            .contents
+            .get(&id)
+            .map(|c| (c.text.clone(), c.replaceable));
+        let (raw, replaceable) = match cached {
+            Some(pair) => pair,
             None => {
                 let page = host.rest(
                     "GET",
@@ -925,7 +1012,7 @@ impl Translate {
                     self.translations.set(id, None, failed);
                     return None;
                 };
-                let raw = text.text.clone();
+                let raw = (text.text.clone(), text.replaceable);
                 self.translations.lock().contents.insert(id, text);
                 raw
             }
@@ -934,7 +1021,7 @@ impl Translate {
         let mut protected = Vec::new();
         static MARKUP: OnceLock<regex::Regex> = OnceLock::new();
         let markup = MARKUP.get_or_init(|| {
-            regex::Regex::new(r"(?i)<(?:@(?:!|&)?|#|a?:[a-z0-9_]+:)[0-9]+>|https?://[^\s<>]+")
+            regex::Regex::new(r"(?is)\|\|.*?(?:\|\||$)|```.*?(?:```|$)|`[^`\n]*`|<(?:@(?:!|&)?|#|a?:[a-z0-9_]+:)[0-9]+>|https?://[^\s<>|\x60]+")
                 .expect("static message markup")
         });
         let mut prefix = "__PC".to_owned();
@@ -943,19 +1030,37 @@ impl Translate {
         }
         let text = markup.replace_all(&raw, |m: &regex::Captures<'_>| {
             let key = format!("{prefix}{}__", protected.len());
-            protected.push((key.clone(), m[0].to_owned()));
+            let local = if m[0].starts_with("||") {
+                "▰▰▰".to_owned()
+            } else if m[0].starts_with('<') {
+                self.translations.display_text(&m[0])
+            } else {
+                m[0].to_owned()
+            };
+            protected.push((key.clone(), local));
             key
         });
         let result = google(host, &text, from, to).map(|mut tr| {
-            for (key, value) in protected {
-                tr.text = tr
-                    .text
-                    .replace(&key, &self.translations.display_text(&value));
+            // Restore in a single pass so a URL or name containing another key
+            // cannot be rewritten by a subsequent substitution.
+            if !protected.is_empty() {
+                let key =
+                    regex::Regex::new(&format!(r"{prefix}([0-9]+)__")).expect("underscore prefix");
+                tr.text = key
+                    .replace_all(&tr.text, |m: &regex::Captures<'_>| {
+                        m[1].parse::<usize>()
+                            .ok()
+                            .and_then(|i| protected.get(i))
+                            .filter(|(k, _)| k == &m[0])
+                            .map_or_else(|| m[0].to_owned(), |(_, value)| value.clone())
+                    })
+                    .into_owned();
             }
             tr
         });
         let shown = match &result {
             Ok(tr) => MessageTranslation::Translated {
+                replaceable,
                 text: tr.text.clone(),
                 source_language: tr.source_language.clone(),
             },
@@ -1061,7 +1166,19 @@ impl Plugin for Translate {
                 is_send(method, route) || is_history(method, route)
             }
             EventKind::Dispatch { name } => {
-                matches!(*name, "MESSAGE_CREATE" | "MESSAGE_UPDATE")
+                matches!(
+                    *name,
+                    "MESSAGE_CREATE"
+                        | "MESSAGE_UPDATE"
+                        | "READY"
+                        | "GUILD_CREATE"
+                        | "CHANNEL_CREATE"
+                        | "CHANNEL_UPDATE"
+                        | "THREAD_CREATE"
+                        | "THREAD_UPDATE"
+                        | "GUILD_ROLE_CREATE"
+                        | "GUILD_ROLE_UPDATE"
+                )
             }
             EventKind::Ui { name } => matches!(
                 *name,
@@ -1132,6 +1249,10 @@ impl Plugin for Translate {
             },
             Event::Ui(UiEvent::ModalClosed { modal: WINDOW, .. }) => self.typed_now().clear(),
             Event::Dispatch { name, payload, .. } => match name {
+                "READY" | "GUILD_CREATE" | "CHANNEL_CREATE" | "CHANNEL_UPDATE"
+                | "THREAD_CREATE" | "THREAD_UPDATE" | "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+                    self.translations.directory(name, dispatch_data(payload))
+                }
                 "MESSAGE_CREATE" => {
                     self.translations.seen(dispatch_data(payload));
                     self.translations.named(dispatch_data(payload))
@@ -1470,6 +1591,7 @@ mod tests {
 
     fn translated(text: &str, language: &str) -> Option<MessageTranslation> {
         Some(MessageTranslation::Translated {
+            replaceable: true,
             text: text.into(),
             source_language: language.into(),
         })
@@ -1841,7 +1963,9 @@ mod tests {
         assert!(model.offers(MENU_TRANSLATE, 5));
         assert!(!model.offers(MENU_DISMISS, 5));
         click(&p, &mut h, 5);
-        assert_eq!(model.get(5), translated("Hello", "French"));
+        assert!(
+            matches!(model.get(5), Some(MessageTranslation::Translated {replaceable:false, text, ..}) if text=="Hello")
+        );
         assert!(!model.offers(MENU_TRANSLATE, 5));
         assert!(model.offers(MENU_DISMISS, 5));
         let before = model.generation();
@@ -1947,14 +2071,57 @@ mod tests {
             &p,
             &mut h,
             "MESSAGE_CREATE",
-            r#"{"id":"5","channel_id":"8","content":"Bonjour <@123> <#456> https://example.org/private","mentions":[{"id":"123","username":"member"}]}"#,
+            r#"{"id":"5","channel_id":"8","content":"Bonjour <@123> <#456> https://example.org/private","mention_channels":[{"id":"456","name":"general"}],"mentions":[{"id":"123","username":"member"}]}"#,
         );
         click(&p, &mut h, 5);
         assert_eq!(
             model.get(5),
-            translated("Hello @member <#456> https://example.org/private", "French")
+            translated(
+                "Hello @member #general https://example.org/private",
+                "French"
+            )
         );
         assert_eq!(h.fetch_calls.len(), 1);
+    }
+
+    #[test]
+    fn a_late_preview_preserves_the_translation_and_disables_replacement() {
+        let model = Translations::default();
+        model.seen(&j(r#"{"id":"10","channel_id":"9","content":"Hello"}"#));
+        model.set(10, Some("Hello"), translated("Ciao", "English").unwrap());
+        model.updated(&j(r#"{"id":"10","embeds":[{"title":"preview"}]}"#));
+        assert!(matches!(
+            model.get(10),
+            Some(MessageTranslation::Translated {
+                replaceable: false,
+                ..
+            })
+        ));
+        assert_eq!(model.content_of(10).as_deref(), Some("Hello"));
+    }
+
+    #[test]
+    fn code_and_spoilers_stay_local_and_link_destinations_remain_visible() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        let mut h = Rec::default().answer_fetch(
+            "GET",
+            &url("auto", "en", "Bonjour%20__PC0__%20__PC1__"),
+            200,
+            r#"{"translation":"Hello __PC0__ __PC1__","sourceLanguage":"fr"}"#,
+        );
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"5","channel_id":"8","content":"Bonjour ||secret|| `x**y`"}"#,
+        );
+        click(&p, &mut h, 5);
+        assert_eq!(model.get(5), translated("Hello ▰▰▰ `x**y`", "French"));
+        assert_eq!(
+            row_text("**See** [here](https://a.org/x) `**ok**`"),
+            "See here (https://a.org/x) `**ok**`"
+        );
     }
 
     #[test]
@@ -1969,7 +2136,12 @@ mod tests {
             ]
         }"#);
         model.seen(&message);
+        model.directory("READY", &j(r#"{"guilds":[{"roles":[{"id":"4","name":"Team"}],"channels":[{"id":"5","name":"chat"}]}]}"#));
+        assert_eq!(
+            model.display_text("<@&4> <#5> <:wave:123> <a:yes:45> <#7>"),
+            "@Team #chat :wave: :yes: #…"
+        );
         let text = model.content_of(10).unwrap();
-        assert_eq!(model.display_text(&text), "oi @pk e @moko, ve <@999>");
+        assert_eq!(model.display_text(&text), "oi @pk e @moko, ve @…");
     }
 }

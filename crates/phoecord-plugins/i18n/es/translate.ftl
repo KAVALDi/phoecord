@@ -31,3 +31,5 @@ window-hint = Deja un campo vacío para mantener su idioma. Escribe un código c
 window-save = Guardar
 window-close = Cerrar
 window-not-here = La ventana de Traducir necesita PhoeCord dentro de Phoenix; usa la pestaña de ajustes o /phoecord translate en su lugar.
+setting-replace-text = Sustituir el texto por la traducción cuando sea seguro
+setting-quick-translate = Botón de traducción al pasar el cursor

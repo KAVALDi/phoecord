@@ -31,3 +31,5 @@ window-hint = Leave a field empty to keep its language. Type a code like de or a
 window-save = Save
 window-close = Close
 window-not-here = The Translate window needs PhoeCord inside Phoenix; use the settings tab or /phoecord translate instead.
+setting-replace-text = Replace text with translation when safe
+setting-quick-translate = Translation button on hover

@@ -71,6 +71,8 @@ pub const KEYS: &[&str] = &[
     "phoenix-row-hidden",
     "phoenix-row-show",
     "phoenix-row-hide",
+    "phoenix-translate-original",
+    "phoenix-translate-mark",
     "phoenix-translate-dismiss",
     "phoenix-translate-copy",
     "phoenix-translate-button",
@@ -158,6 +160,7 @@ pub struct RowSettings {
     pub collapse_deleted: bool,
     /// The "Translate" button on hover (Translate is on).
     pub translate_button: bool,
+    pub replace_text: bool,
     /// Where the message's text starts, in pixels from the row's left edge: what is drawn
     /// under the message starts there too ([`RowPlan::indent`]). `0.0` on the builds whose row
     /// element is the text column itself.
@@ -172,6 +175,7 @@ impl Default for RowSettings {
             edit_style: EditStyle::Below,
             collapse_deleted: false,
             translate_button: true,
+            replace_text: true,
             text_column: 0.0,
         }
     }
@@ -388,28 +392,58 @@ pub fn plan(row: &Row<'_>, s: &RowSettings, state: &RowState, ctx: &mut Ctx<'_>)
     {
         out.below.push(rickroll(row.id, hit, ctx));
     }
-    match row.translation {
-        Some(shown) => out.translation = Some(translated(row.id, shown, ctx)),
-        None => {
-            if let (true, true, Some(channel)) = (s.translate_button, ctx.clickable, row.channel)
-                && !native_translate()
-            {
-                let press = ctx.press(
-                    "translate",
-                    row.id,
-                    RowAction::Translate {
-                        message: row.id,
-                        channel,
-                    },
-                );
-                let button = Node::button(ctx.t("phoenix-translate-button"), Tone::Accent, press)
-                    .hover(Hover::Reveal {
-                        group: ROW_GROUP,
-                        until: 0.0,
-                    });
-                out.pinned = Some(button);
+    if let Some(shown) = row.translation {
+        out.translation = Some(translated(row.id, shown, ctx));
+    }
+    if s.translate_button
+        && ctx.clickable
+        && !out.hide
+        && !native_translate()
+        && let Some(channel) = row.channel
+        && matches!(
+            row.translation,
+            None | Some(MessageTranslation::Translated { .. })
+        )
+    {
+        let (key, label, tone, action) = if row.translation.is_some() {
+            (
+                "restore",
+                "phoenix-translate-original",
+                Tone::Success,
+                RowAction::Dismiss(row.id),
+            )
+        } else {
+            (
+                "translate",
+                "phoenix-translate-button",
+                Tone::Accent,
+                RowAction::Translate {
+                    message: row.id,
+                    channel,
+                },
+            )
+        };
+        let press = ctx.press(key, row.id, action);
+        let icon = Node::Icon {
+            path: "icons/Language.svg",
+            size: 16.0,
+            color: tone.rgb().unwrap_or_default(),
+            text: if row.translation.is_some() {
+                "↶"
+            } else {
+                "文"
             }
-        }
+            .into(),
+        };
+        out.pinned = Some(
+            Node::row(4.0, vec![icon, Node::text(ctx.t(label), tone, Size::Small)])
+                .surface(Surface::Button(tone))
+                .press(press)
+                .hover(Hover::Reveal {
+                    group: ROW_GROUP,
+                    until: 0.0,
+                }),
+        );
     }
     // P.101, as Vencord's trash button on a deleted message: shown while the row is hovered,
     // beside "Translate" when that is there.
@@ -730,11 +764,13 @@ fn translated(id: u64, shown: &MessageTranslation, ctx: &mut Ctx<'_>) -> Node {
         MessageTranslation::Translated {
             text,
             source_language,
+            ..
         } => {
-            let mut lines: Vec<Node> = translation::wrapped(text)
-                .into_iter()
-                .map(|line| Node::text(line, Tone::Text, Size::Body))
-                .collect();
+            let mut lines: Vec<Node> =
+                translation::wrapped(&phoecord_plugins::translate::row_text(text))
+                    .into_iter()
+                    .map(|line| Node::text(line, Tone::Text, Size::Body))
+                    .collect();
             let mut foot = vec![Node::text(
                 ctx.t1("phoenix-translate-from", "language", source_language),
                 Tone::Muted,
@@ -1370,6 +1406,7 @@ mod tests {
     fn a_translation_enters_under_the_message_with_dismiss() {
         let mut f = Fixture::new(true);
         let shown = MessageTranslation::Translated {
+            replaceable: false,
             text: "Hello".into(),
             source_language: "French".into(),
         };
@@ -1404,7 +1441,7 @@ mod tests {
         );
         assert!(
             plan.pinned.is_none(),
-            "no translate button over a translation"
+            "no quick action without a known channel"
         );
     }
 
@@ -1505,6 +1542,24 @@ mod tests {
                 channel: 9
             })
         );
+        let shown = MessageTranslation::Translated {
+            replaceable: true,
+            text: "Hello".into(),
+            source_language: "French".into(),
+        };
+        r.translation = Some(&shown);
+        let button = f.plan(&r, &s, &RowState::default()).pinned.unwrap();
+        assert_eq!(button.texts(), ["Original"]);
+        assert_eq!(
+            f.actions.get(button.presses()[0].key),
+            Some(&RowAction::Dismiss(ID))
+        );
+        let off = RowSettings {
+            translate_button: false,
+            ..RowSettings::default()
+        };
+        let plan = f.plan(&r, &off, &RowState::default());
+        assert!(plan.pinned.is_none() && plan.translation.is_some());
         f.clickable = false;
         assert!(f.plan(&r, &s, &RowState::default()).pinned.is_none());
     }

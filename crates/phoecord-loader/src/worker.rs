@@ -5198,6 +5198,11 @@ pub fn row_ui_surface(
     use crate::hooks::{frames::Frames, row_ui};
     // SAFETY: the style's layout was located in this image.
     let mut builders = unsafe { builders.with_layout() };
+    if row_settings(config).translate_button
+        && let Ok(icons) = located_icons(base)
+    {
+        builders = builders.with_icons(icons);
+    }
     // FakeNitro's emoji and stickers (2.4.10); once the rows are on, the plugin hides the embeds
     // they would show twice.
     match located_images(scan, base) {
@@ -5542,7 +5547,8 @@ fn header_frames_wanted(config: &phoecord_transport::config::Config) -> bool {
         && (config.is_enabled("irc_colors")
             || config.is_enabled("user_messages_pronouns")
             || marks.0
-            || marks.1)
+            || marks.1
+            || row_settings(config).replace_text)
         && !crate::hooks::skip::skipped("header_nodes")
 }
 
@@ -5644,7 +5650,11 @@ fn header_nodes_hook(
         irc_colors: config.is_enabled("irc_colors"),
     };
     let pronouns = config.is_enabled("user_messages_pronouns");
-    if (!plugins.voice && !plugins.latency && !plugins.irc_colors && !pronouns)
+    if (!plugins.voice
+        && !plugins.latency
+        && !plugins.irc_colors
+        && !pronouns
+        && !row_settings(config).replace_text)
         || crate::hooks::skip::skipped("header_nodes")
     {
         return false;
@@ -6101,6 +6111,8 @@ pub fn edit_history_rows(
 /// the "Translate" button while Translate is on, and where the row's message text starts.
 pub fn row_settings(config: &phoecord_transport::config::Config) -> crate::ui::row_ui::RowSettings {
     use crate::ui::row_ui::{DeleteStyle, RowSettings};
+    let translate =
+        |key: &str| config.is_enabled("translate") && plugin_flag(config, "translate", key, true);
     let logger = config.plugins.get("message_logger");
     let flag = |key: &str, default: bool| {
         logger
@@ -6125,7 +6137,8 @@ pub fn row_settings(config: &phoecord_transport::config::Config) -> crate::ui::r
         inline_edits,
         edit_style,
         collapse_deleted: flag("collapseDeleted", false),
-        translate_button: config.is_enabled("translate"),
+        translate_button: translate("quickTranslate"),
+        replace_text: translate("replaceText"),
         text_column: crate::hooks::message_row::text_column(),
     }
 }
@@ -6470,6 +6483,22 @@ mod tests {
 
     fn config(toml: &str) -> phoecord_transport::config::Config {
         toml::from_str(toml).expect("a config")
+    }
+
+    #[test]
+    fn translation_controls_are_independent_and_default_on_for_enabled_plugins() {
+        let defaults = row_settings(&config("[plugins.translate]\nenabled=true"));
+        assert!(defaults.replace_text && defaults.translate_button);
+        let card = row_settings(&config(
+            "[plugins.translate]\nenabled=true\nreplaceText=false",
+        ));
+        assert!(!card.replace_text && card.translate_button);
+        let menu = row_settings(&config(
+            "[plugins.translate]\nenabled=true\nquickTranslate=false",
+        ));
+        assert!(menu.replace_text && !menu.translate_button);
+        let off = row_settings(&config("[plugins.translate]\nenabled=false"));
+        assert!(!off.replace_text && !off.translate_button);
     }
 
     /// The in-Discord settings page writes "Text (red text)" as `deleteStyle = "text"` in

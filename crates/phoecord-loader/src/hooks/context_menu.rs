@@ -2389,6 +2389,22 @@ fn append(state: &State, menu: &Menu, vec: usize) {
     append_from(state, menu, vec, None);
 }
 
+// Grow builds have no separator push helper. Require the known Action ABI and
+// two instances of the payload-free variant in the finished native vector.
+// Never clone the uninitialised payload or use an empty element id as proof.
+fn section_boundary(tags: &[usize], anchor: usize, size: usize) -> Option<(Vec<u8>, bool)> {
+    let tag = phoecord_sigs::layout::MENU_ITEM_SEPARATOR_TAG;
+    if size != 0x220
+        || tags.get(anchor) != Some(&2)
+        || tags.iter().filter(|&&t| t == tag as usize).count() < 2
+    {
+        return None;
+    }
+    let mut record = vec![0; size];
+    record[..8].copy_from_slice(&tag.to_le_bytes());
+    Some((record, tags.get(anchor + 1) == Some(&(tag as usize))))
+}
+
 /// Appends PhoeCord's entries to `vec`, each a copy of the record at `template_at` (the anchor),
 /// or of the last record when `None`, so they take its row height and layout.
 fn append_from(state: &State, menu: &Menu, vec: usize, template_at: Option<usize>) {
@@ -2540,12 +2556,37 @@ fn append_from(state: &State, menu: &Menu, vec: usize, template_at: Option<usize
     {
         looks[kind_index(menu.kind)] = Some(look.to_vec());
     }
-    for row in rows {
+    let boundary = if action.is_some() && template_at.is_some() && len <= 128 {
+        let tags: Option<Vec<_>> = (0..len)
+            .map(|i| mem.word(ptr.checked_add(i.checked_mul(size)?)?))
+            .collect();
+        tags.and_then(|tags| section_boundary(&tags, at, size))
+    } else {
+        None
+    };
+    let count = rows.len();
+    for (index, row) in rows.into_iter().enumerate() {
         let records = match row {
             layout::Row::Entry(i) => {
-                entry_record(state, menu, look, entries[i], entries[i].label, click)
-                    .into_iter()
-                    .collect::<Vec<_>>()
+                let Some(record) =
+                    entry_record(state, menu, look, entries[i], entries[i].label, click)
+                else {
+                    continue;
+                };
+                if let Some((separator, next)) = &boundary
+                    && entries[i].plugin == phoecord_plugins::translate::ID
+                {
+                    let mut group = vec![separator.clone(), record];
+                    if index + 1 < count || !next {
+                        group.push(separator.clone());
+                    }
+                    once(state, 1 << 29, || {
+                        "translate: native section prepared".into()
+                    });
+                    group
+                } else {
+                    vec![record]
+                }
             }
             layout::Row::Submenu {
                 group,
@@ -3155,6 +3196,19 @@ mod tests {
     }
 
     #[test]
+    fn translate_section_requires_native_witnesses_and_reuses_the_next_boundary() {
+        let (record, next) = section_boundary(&[4, 2, 4, 2], 1, 0x220).unwrap();
+        assert!(next);
+        assert_eq!(record.len(), 0x220);
+        assert_eq!(record[0], 4);
+        assert!(record[1..].iter().all(|&b| b == 0));
+        assert!(!section_boundary(&[4, 2, 2, 4], 1, 0x220).unwrap().1);
+        assert!(section_boundary(&[2, 4], 0, 0x220).is_none());
+        assert!(section_boundary(&[4, 2, 4], 1, 0x218).is_none());
+        assert!(section_boundary(&[4, 1, 4], 1, 0x220).is_none());
+    }
+
+    #[test]
     fn translate_menu_tracks_only_the_clicked_message() {
         use phoecord_plugins::translate::{self, MessageTranslation};
         let model = translate::shared_translations();
@@ -3180,6 +3234,7 @@ mod tests {
         model.put(
             id,
             MessageTranslation::Translated {
+                replaceable: false,
                 text: "ok".into(),
                 source_language: "en".into(),
             },

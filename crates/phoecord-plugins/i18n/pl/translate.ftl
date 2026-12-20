@@ -31,3 +31,5 @@ window-hint = Zostaw pole puste, aby zachować jego język. Wpisz kod, np. de, l
 window-save = Zapisz
 window-close = Zamknij
 window-not-here = Okno tłumaczenia wymaga PhoeCord wewnątrz Phoenix; zamiast tego użyj karty ustawień lub /phoecord translate.
+setting-replace-text = Zastępuj tekst tłumaczeniem, gdy jest to bezpieczne
+setting-quick-translate = Przycisk tłumaczenia po najechaniu

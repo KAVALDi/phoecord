@@ -1253,6 +1253,18 @@ pub fn specs(id: &str) -> Vec<SettingSpec> {
         ],
         "translate" => vec![
             SettingSpec::new(
+                "replaceText",
+                SettingKind::Bool,
+                Val::Bool(true),
+                "setting-replace-text",
+            ),
+            SettingSpec::new(
+                "quickTranslate",
+                SettingKind::Bool,
+                Val::Bool(true),
+                "setting-quick-translate",
+            ),
+            SettingSpec::new(
                 "sentInput",
                 SettingKind::Text,
                 Val::Str("auto".into()),
