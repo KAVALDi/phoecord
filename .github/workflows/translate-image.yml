@@ -37,6 +37,7 @@ jobs:
               raise SystemExit("::error::Unexpected package digest")
           path = watch.unpack_client(package, os.environ["RUNNER_TEMP"] + "/image")
           with open(os.environ["GITHUB_ENV"], "a") as out:
+              print(f"CLIENT_VERSION={version}", file=out)
               print(f"PHOENIX_EXE={path}", file=out)
           PY
       - name: Check menu and row locators without executing the client

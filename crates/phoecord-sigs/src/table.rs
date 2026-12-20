@@ -812,6 +812,24 @@ fn check_message_menu_image() {
     };
     let l = &t.layouts;
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
+    let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
+    let pair = (menu.channel_id_offset, menu.message_id_offset);
+    let callers = ix.call_sites(menu.build_fn);
+    let base = ix.image.pdata.unwrap().image_base;
+    // The user's logged return site is evidence for this fixture only.
+    let reported = callers.iter().any(|&site| {
+        site + 5 == base + 0x600bb8f
+            && ix
+                .function(site)
+                .is_some_and(|f| f.start == base + 0x600ba10)
+    });
+    println!(
+        "menu-check context={pair:x?} callers={} reported={reported}",
+        callers.len()
+    );
+    if std::env::var("CLIENT_VERSION").as_deref() == Ok("2.0.101989") {
+        assert!(reported);
+    }
     let push = has("message_menu_push");
     let build = has("message_menu_build_call");
     let icon = l.menu_icon.is_ok();
