@@ -2222,6 +2222,12 @@ fn offered(slot: &Slot, click: &MenuClick, grouped: bool) -> bool {
         MenuClick::Channel { channel_id, .. } => Some(*channel_id),
         _ => None,
     };
+    if let MenuClick::Message { message_id, .. } = click
+        && slot.plugin == phoecord_plugins::translate::PLUGIN_ID
+        && !phoecord_plugins::translate::shared_translations().offers(&slot.entry, *message_id)
+    {
+        return false;
+    }
     // Only a message menu has conditions ([`MenuWhen`]).
     let when = match click {
         MenuClick::Message { .. } => slot.when,
@@ -2775,14 +2781,26 @@ extern "C" fn on_click(value: *const u64, _event: usize, window: usize, app: usi
                 pin_dms::shared_pins().click_now(&slot.entry, user_id, guild_id, channel_id);
             }
             let sink = state.sink.clone();
-            if slot.plugin == "translate"
-                && slot.entry == "translate"
+            if slot.plugin == phoecord_plugins::translate::PLUGIN_ID
+                && matches!(
+                    slot.entry.as_str(),
+                    phoecord_plugins::translate::MENU_TRANSLATE
+                        | phoecord_plugins::translate::MENU_DISMISS
+                )
                 && let MenuClick::Message { message_id, .. } = click
             {
+                (state.log)("translate: native message menu clicked");
                 // The translation is drawn under this row: wake it now and while the answer is
                 // on its way (P.96).
                 // SAFETY: a click runs on the UI thread with the client's own app, outside a draw.
-                unsafe { crate::hooks::row_ui::wake_row(app, message_id) };
+                unsafe {
+                    crate::hooks::row_ui::wake_row(
+                        app,
+                        message_id,
+                        Some(window),
+                        slot.entry == phoecord_plugins::translate::MENU_DISMISS,
+                    )
+                };
             }
             let _ = std::thread::Builder::new()
                 .name("phoecord-menu-click".into())
@@ -2974,6 +2992,46 @@ mod tests {
             appends_said: AtomicU32::new(0),
             grow: None,
         }
+    }
+
+    #[test]
+    fn translate_menu_tracks_only_the_clicked_message() {
+        use phoecord_plugins::translate::{self, MessageTranslation};
+        let model = translate::shared_translations();
+        let id = 700_111_000_123_456_789;
+        let slot = |plugin: &str, entry: &str| Slot {
+            plugin: plugin.into(),
+            entry: entry.into(),
+            label: "test",
+            menu: MenuKind::Message,
+            icon_name: None,
+            icon: None,
+            when: MenuWhen::Always,
+            rc: 0,
+            id: Default::default(),
+        };
+        let click = |message_id| MenuClick::Message {
+            channel_id: 8,
+            message_id,
+        };
+        let ask = slot(translate::PLUGIN_ID, translate::MENU_TRANSLATE);
+        let hide = slot(translate::PLUGIN_ID, translate::MENU_DISMISS);
+        model.put(
+            id,
+            MessageTranslation::Translated {
+                text: "ok".into(),
+                source_language: "en".into(),
+            },
+        );
+        for grouped in [false, true] {
+            assert!(!offered(&ask, &click(id), grouped));
+            assert!(offered(&hide, &click(id), grouped));
+            assert!(offered(&ask, &click(id + 1), grouped));
+            assert!(!offered(&hide, &click(id + 1), grouped));
+            assert!(offered(&slot("other", "translate"), &click(id), grouped));
+        }
+        model.dismiss(id);
+        assert!(offered(&ask, &click(id), false));
     }
 
     #[test]

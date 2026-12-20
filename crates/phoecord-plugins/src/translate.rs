@@ -19,7 +19,8 @@
 //! `Cookie`, and `Host::fetch_with` refuses both; with those services set the plugin uses Google,
 //! as Vencord does when the DeepL key is missing.
 //!
-//! The message menu has Vencord's "Translate": it translates that one message (received pair).
+//! The native message menu translates one message or hides its local translation.
+//! Channel and guild target overrides precede the received target for message actions.
 //!
 //! # For a UI (task 2.4.9)
 //!
@@ -62,12 +63,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-const PLUGIN_ID: &str = "translate";
+pub const PLUGIN_ID: &str = "translate";
 const HOST: &str = "translate-pa.googleapis.com";
 /// Vencord's "some google API key".
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const KV_AUTO: &str = "autoTranslate";
-const MENU_TRANSLATE: &str = "translate";
+pub const MENU_TRANSLATE: &str = "translate";
+pub const MENU_DISMISS: &str = "dismiss_translation";
 /// The channel menu's "Auto-translate my messages", which flips `autoTranslate` (as
 /// `/phoecord autotranslate` does).
 pub const MENU_AUTO_TRANSLATE: &str = "auto_translate";
@@ -131,6 +133,12 @@ struct Pending {
     source_language: String,
 }
 
+#[derive(Clone)]
+struct CachedText {
+    text: String,
+    from_embed: bool,
+}
+
 struct Messages {
     entries: Bounded<u64, Entry>,
     /// By the nonce of the send.
@@ -139,7 +147,7 @@ struct Messages {
     channels: Bounded<u64, u64>,
     /// The text of each message seen (created, edited, or in history), by its id: what
     /// Translate translates without asking the REST API for the message again.
-    contents: Bounded<u64, String>,
+    contents: Bounded<u64, CachedText>,
     /// Each user seen in a message's mentions or author, by id: the nick that replaces a
     /// `<@id>` mention in the translated text.
     users: Bounded<u64, String>,
@@ -194,12 +202,7 @@ impl Translations {
 
     /// The text of `message`, when it is among the last [`CONTENTS`] seen.
     pub fn content_of(&self, message: u64) -> Option<String> {
-        self.lock().contents.get(&message).cloned()
-    }
-
-    /// Keeps the text of `message` for a later click without a REST round trip.
-    fn remember_content(&self, message: u64, content: &str) {
-        self.lock().contents.insert(message, content.to_string());
+        self.lock().contents.get(&message).map(|c| c.text.clone())
     }
 
     /// Notes the channel and text of `message`, and the names of its mentions.
@@ -240,6 +243,21 @@ impl Translations {
     fn display_text(&self, text: &str) -> String {
         let messages = self.lock();
         resolve_mentions(text, |id| messages.users.get(&id).cloned())
+    }
+
+    /// Both entries use the existing menu transport. Only the relevant
+    /// action is offered. A stale dismiss action can never start a request.
+    pub fn offers(&self, entry: &str, id: u64) -> bool {
+        let messages = self.lock();
+        let shown = messages.entries.get(&id).map(|e| &e.shown);
+        match entry {
+            MENU_DISMISS => matches!(shown, Some(MessageTranslation::Translated { .. })),
+            MENU_TRANSLATE => !matches!(
+                shown,
+                Some(MessageTranslation::Translated { .. } | MessageTranslation::Translating)
+            ),
+            _ => true,
+        }
     }
 
     /// Takes what is under `message` away.
@@ -375,26 +393,32 @@ impl Translations {
         }
     }
 
-    /// An update: a changed text makes what is under the message wrong. One without text (an
-    /// embed update) changes nothing.
+    /// An embed-only gateway update can be the preview of an ordinary
+    /// message. Never replace its authored text with a link preview.
     fn updated(&self, message: &Val) {
-        let (Some(id), Some(now)) = (message.id_at(&["id"]), message_content(message)) else {
+        let Some(id) = message.id_at(&["id"]) else {
             return;
         };
-        self.lock().contents.insert(id, now.clone());
-        let removed = {
-            let mut messages = self.lock();
-            let stale = messages
-                .entries
-                .get(&id)
-                .is_some_and(|e| e.about.as_deref() != Some(&now));
-            if stale {
-                messages.entries.remove(&id).is_some()
-            } else {
-                false
-            }
-        };
-        if removed {
+        let now = message_content(message);
+        let mut messages = self.lock();
+        if message.get("content").is_none()
+            && (message.get("embeds").is_none()
+                || !messages.contents.get(&id).is_some_and(|c| c.from_embed))
+        {
+            return;
+        }
+        let stale = messages.entries.get(&id).is_some_and(|e| {
+            now.as_ref()
+                .is_none_or(|c| e.about.as_ref() != Some(&c.text))
+        });
+        if let Some(text) = now {
+            messages.contents.insert(id, text);
+        } else {
+            messages.contents.remove(&id);
+        }
+        if stale {
+            messages.entries.remove(&id);
+            drop(messages);
             self.bump();
         }
     }
@@ -410,6 +434,9 @@ pub struct Translate {
     manifest: Manifest,
     kept: Kept,
     translations: Arc<Translations>,
+    /// Where the settings window was opened. Never infer this from the
+    /// last rendered row, which can change while the window is open.
+    scope: Mutex<(u64, Option<u64>)>,
     /// What the user typed in the open window's fields, until its button says what to do.
     typed: Mutex<Vec<(String, String)>>,
 }
@@ -434,6 +461,7 @@ impl Translate {
                 m.fetch = vec![HOST.into()];
                 m.menu = vec![
                     MenuEntry::new(MENU_TRANSLATE, "menu-translate").with_icon("Language"),
+                    MenuEntry::new(MENU_DISMISS, "menu-dismiss-translation").with_icon("Language"),
                     MenuEntry::new(MENU_AUTO_TRANSLATE, "menu-auto-translate")
                         .with_icon("Language")
                         .in_menu(MenuKind::Channel),
@@ -446,6 +474,7 @@ impl Translate {
             kept: Kept::default(),
             translations,
             typed: Mutex::new(Vec::new()),
+            scope: Mutex::default(),
         }
     }
 
@@ -567,24 +596,73 @@ fn auto_on(host: &dyn Host) -> bool {
         .unwrap_or(false)
 }
 
-/// Vencord's `getMessageContent`: the content, else a forwarded message's, else an AutoMod
-/// alert's text.
-fn message_content(m: &Val) -> Option<String> {
-    let non_empty = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_string);
-    non_empty(m.str_at(&["content"]))
+/// Prefer authored text, then a forwarded message. For embed-only messages
+/// select readable fields explicitly. Do not send preview URLs, authors,
+/// attachment metadata or the rest of the message object to the provider.
+fn message_content(m: &Val) -> Option<CachedText> {
+    let source = m
+        .str_at(&["content"])
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            m.get("message_snapshots")
-                .and_then(|s| s.as_list().first())
-                .and_then(|s| non_empty(s.str_at(&["message", "content"])))
-        })
-        .or_else(|| {
-            m.get("embeds")
-                .map(Val::as_list)
-                .unwrap_or_default()
-                .iter()
-                .find(|e| e.str_at(&["type"]) == Some("auto_moderation_message"))
-                .and_then(|e| non_empty(e.str_at(&["description"])))
-        })
+            m.get("message_snapshots")?
+                .as_list()
+                .first()?
+                .str_at(&["message", "content"])
+                .filter(|s| !s.trim().is_empty())
+        });
+    if let Some(text) = source {
+        return Some(CachedText {
+            text: text.to_owned(),
+            from_embed: false,
+        });
+    }
+    let mut text = String::new();
+    let mut left = 4000;
+    let mut add = |part: Option<&str>| {
+        let Some(part) = part.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if left <= 1 {
+            return;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+            left -= 1;
+        }
+        for c in part.chars().take(left) {
+            text.push(c);
+            left -= 1;
+        }
+    };
+    for e in m.get("embeds")?.as_list().iter().take(10) {
+        add(e.str_at(&["title"]));
+        add(e.str_at(&["description"]));
+        if let Some(fields) = e.get("fields") {
+            for field in fields.as_list().iter().take(25) {
+                add(field.str_at(&["name"]));
+                add(field.str_at(&["value"]));
+            }
+        }
+        add(e.str_at(&["footer", "text"]));
+    }
+    (!text.is_empty()).then_some(CachedText {
+        text,
+        from_embed: true,
+    })
+}
+
+/// Per-channel and per-server targets apply to explicit message actions
+/// only. Outgoing automation and slash-command arguments are independent.
+fn target(host: &dyn Host, channel: u64) -> String {
+    let read = |scope: &str, id: u64| {
+        host.kv_get(&format!("target.{scope}.{id}"))
+            .and_then(|v| language_code(v.as_str()?))
+            .filter(|&v| v != "auto")
+            .map(str::to_owned)
+    };
+    read("channel", channel)
+        .or_else(|| read("guild", host.channel_guild(channel)?))
+        .unwrap_or_else(|| setting(host, "receivedOutput", "en"))
 }
 
 /// The name to show for a user object: global name, else username.
@@ -679,6 +757,20 @@ impl Translate {
             let label = format!("{} ({name})", host.t(label, &[]));
             modal = modal.field(key, label);
         }
+        let (channel, guild) = *self.scope.lock().unwrap_or_else(|e| e.into_inner());
+        modal = modal.with(ModalItem::Muted(host.t("window-scope-hint", &[])));
+        for (field, id, label) in [
+            ("channel", Some(channel), "window-channel"),
+            ("guild", guild, "window-guild"),
+        ] {
+            if let Some(id) = id.filter(|&id| id != 0) {
+                let now = host
+                    .kv_get(&format!("target.{field}.{id}"))
+                    .and_then(|v| language_code(v.as_str()?))
+                    .unwrap_or("-");
+                modal = modal.field(field, format!("{} ({now})", host.t(label, &[])));
+            }
+        }
         let modal = modal
             .button(
                 ModalButton::new(WINDOW_SAVE, host.t("window-save", &[])).tone(ButtonTone::Primary),
@@ -703,13 +795,31 @@ impl Translate {
     fn save(&self, host: &mut dyn Host) {
         let typed = std::mem::take(&mut *self.typed_now());
         for (field, value) in typed {
-            if !LANGUAGES.iter().any(|(key, ..)| *key == field) {
+            let (channel, guild) = *self.scope.lock().unwrap_or_else(|e| e.into_inner());
+            let scoped = match field.as_str() {
+                "channel" => Some(channel),
+                "guild" => guild,
+                _ => None,
+            };
+            let key = if let Some(id) = scoped.filter(|&id| id != 0) {
+                let key = format!("target.{field}.{id}");
+                if value.trim() == "-" {
+                    host.kv_set(&key, Val::Str(String::new()));
+                    continue;
+                }
+                key
+            } else if LANGUAGES.iter().any(|(key, ..)| *key == field) {
+                format!("lang.{field}")
+            } else {
+                continue;
+            };
+            if value.trim().is_empty() {
                 continue;
             }
             match language_code(&value) {
                 // Only the source may be "detect".
                 Some(code) if code != "auto" || field.ends_with("Input") => {
-                    host.kv_set(&format!("lang.{field}"), Val::Str(code.into()));
+                    host.kv_set(&key, Val::Str(code.into()));
                 }
                 _ => {
                     let body = host.t("translate-bad-language", &[("language", value.trim())]);
@@ -813,12 +923,35 @@ impl Translate {
                     self.translations.set(id, None, failed);
                     return None;
                 };
-                self.translations.remember_content(id, &text);
-                text
+                let raw = text.text.clone();
+                self.translations.lock().contents.insert(id, text);
+                raw
             }
         };
-        let text = self.translations.display_text(&raw);
-        let result = google(host, &text, from, to);
+        // The provider needs the words, not Discord IDs, resolved names or link targets.
+        let mut protected = Vec::new();
+        static MARKUP: OnceLock<regex::Regex> = OnceLock::new();
+        let markup = MARKUP.get_or_init(|| {
+            regex::Regex::new(r"(?i)<(?:@(?:!|&)?|#|a?:[a-z0-9_]+:)[0-9]+>|https?://[^\s<>]+")
+                .expect("static message markup")
+        });
+        let mut prefix = "__PC".to_owned();
+        while raw.contains(&prefix) {
+            prefix.push('_');
+        }
+        let text = markup.replace_all(&raw, |m: &regex::Captures<'_>| {
+            let key = format!("{prefix}{}__", protected.len());
+            protected.push((key.clone(), m[0].to_owned()));
+            key
+        });
+        let result = google(host, &text, from, to).map(|mut tr| {
+            for (key, value) in protected {
+                tr.text = tr
+                    .text
+                    .replace(&key, &self.translations.display_text(&value));
+            }
+            tr
+        });
         let shown = match &result {
             Ok(tr) => MessageTranslation::Translated {
                 text: tr.text.clone(),
@@ -836,9 +969,28 @@ impl Translate {
     fn clicked(&self, host: &mut dyn Host, channel: u64, id: u64) {
         let (from, to) = (
             setting(host, "receivedInput", "auto"),
-            setting(host, "receivedOutput", "en"),
+            target(host, channel),
         );
+        if id == 0
+            || channel == 0
+            || self
+                .translations
+                .channel_of(id)
+                .is_some_and(|known| known != channel)
+            || matches!(
+                self.translations.get(id),
+                Some(MessageTranslation::Translating)
+            )
+        {
+            return;
+        }
+        host.log("translate: message action accepted");
         let result = self.translate_message(host, channel, id, &from, &to);
+        host.log(match &result {
+            Some(Ok(_)) => "translate: translation ready",
+            Some(Err(_)) => "translate: provider failed",
+            None => "translate: no readable text",
+        });
         if self.translations.in_rows() {
             return;
         }
@@ -933,6 +1085,16 @@ impl Plugin for Translate {
                 channel_id,
                 message_id,
             }) => self.clicked(host, channel_id, message_id),
+            Event::Ui(UiEvent::MenuAction {
+                entry: MENU_DISMISS,
+                message_id,
+                ..
+            }) => {
+                if self.translations.offers(MENU_DISMISS, message_id) {
+                    self.translations.dismiss(message_id);
+                    host.log("translate: translation dismissed");
+                }
+            }
             Event::Ui(UiEvent::ChannelMenuAction {
                 entry: MENU_AUTO_TRANSLATE,
                 ..
@@ -940,8 +1102,14 @@ impl Plugin for Translate {
                 self.flip_auto(host);
             }
             Event::Ui(UiEvent::ChannelMenuAction {
-                entry: MENU_WINDOW, ..
-            }) => self.window(host),
+                entry: MENU_WINDOW,
+                channel_id,
+                guild_id,
+            }) => {
+                *self.scope.lock().unwrap_or_else(|e| e.into_inner()) =
+                    (channel_id, host.channel_guild(channel_id).or(guild_id));
+                self.window(host);
+            }
             Event::Ui(UiEvent::ModalField {
                 modal: WINDOW,
                 field,
@@ -967,8 +1135,11 @@ impl Plugin for Translate {
                     self.translations.named(dispatch_data(payload))
                 }
                 "MESSAGE_UPDATE" => {
-                    self.translations.seen(dispatch_data(payload));
-                    self.translations.updated(dispatch_data(payload))
+                    let message = dispatch_data(payload);
+                    if message.get("content").is_some() {
+                        self.translations.seen(message);
+                    }
+                    self.translations.updated(message)
                 }
                 _ => {}
             },
@@ -1396,7 +1567,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(fields.len(), 4);
+        assert_eq!(fields.len(), 5);
         assert!(fields[3].1.ends_with("(Spanish)"), "{:?}", fields[3]);
         // Typed: a name, a code, an unknown one and "detect" as a target (refused).
         for (field, value) in [
@@ -1646,6 +1817,142 @@ mod tests {
         assert!(p.wants(&EventKind::Ui {
             name: "menu_action"
         }));
+    }
+
+    #[test]
+    fn native_menu_translates_cached_text_then_dismisses_without_network() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        let mut h = bonjour();
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"5","channel_id":"8","content":"Bonjour","author":{"id":"3"},"embeds":[{"title":"private preview"}]}"#,
+        );
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_UPDATE",
+            r#"{"id":"5","channel_id":"8","embeds":[{"title":"other preview"}]}"#,
+        );
+        assert!(model.offers(MENU_TRANSLATE, 5));
+        assert!(!model.offers(MENU_DISMISS, 5));
+        click(&p, &mut h, 5);
+        assert_eq!(model.get(5), translated("Hello", "French"));
+        assert!(!model.offers(MENU_TRANSLATE, 5));
+        assert!(model.offers(MENU_DISMISS, 5));
+        let before = model.generation();
+        for _ in 0..2 {
+            p.on_event(
+                &mut h,
+                Event::Ui(UiEvent::MenuAction {
+                    entry: MENU_DISMISS,
+                    channel_id: 8,
+                    message_id: 5,
+                }),
+            );
+        }
+        assert!(model.generation() > before);
+        assert_eq!(model.get(5), None);
+        assert!(model.offers(MENU_TRANSLATE, 5));
+        assert_eq!(model.content_of(5).as_deref(), Some("Bonjour"));
+        assert!(h.rest_calls.is_empty() && h.dispatched.is_empty());
+        assert_eq!(h.fetch_calls.len(), 1);
+        assert!(!h.logs.join(" ").contains("Bonjour"));
+        model.put(5, MessageTranslation::Translating);
+        click(&p, &mut h, 5);
+        assert!(!model.offers(MENU_TRANSLATE, 5) && !model.offers(MENU_DISMISS, 5));
+        assert_eq!(h.fetch_calls.len(), 1);
+    }
+
+    #[test]
+    fn embed_fields_only_and_edits_invalidate_cached_text() {
+        let (model, p) = with_model();
+        let mut h = Rec::default();
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"5","channel_id":"8","content":"","embeds":[{"title":"A","description":"B","url":"secret","author":{"name":"private"},"fields":[{"name":"C","value":"D"}],"footer":{"text":"E"}},{"description":"F"}]}"#,
+        );
+        assert_eq!(model.content_of(5).as_deref(), Some("A\nB\nC\nD\nE\nF"));
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_UPDATE",
+            r#"{"id":"5","channel_id":"8","embeds":[]}"#,
+        );
+        assert!(model.content_of(5).is_none());
+        assert!(h.fetch_calls.is_empty());
+    }
+
+    #[test]
+    fn message_language_overrides_are_scoped_and_resettable() {
+        let (_, p) = with_model();
+        let mut h = Rec {
+            draws_modals: true,
+            ..Default::default()
+        };
+        h.channel_guilds.extend([(8, 9), (10, 9)]);
+        p.on_event(
+            &mut h,
+            Event::Ui(UiEvent::ChannelMenuAction {
+                entry: MENU_WINDOW,
+                channel_id: 8,
+                guild_id: None,
+            }),
+        );
+        for (field, value) in [("guild", "de"), ("channel", "ru")] {
+            p.on_event(
+                &mut h,
+                Event::Ui(UiEvent::ModalField {
+                    modal: WINDOW,
+                    field,
+                    value,
+                }),
+            );
+        }
+        p.save(&mut h);
+        assert_eq!(target(&h, 8), "ru");
+        assert_eq!(target(&h, 10), "de");
+        assert_eq!(target(&h, 11), "en");
+        p.on_event(
+            &mut h,
+            Event::Ui(UiEvent::ModalField {
+                modal: WINDOW,
+                field: "channel",
+                value: "-",
+            }),
+        );
+        p.save(&mut h);
+        assert_eq!(target(&h, 8), "de");
+        assert!(!auto_on(&h));
+        assert!(h.fetch_calls.is_empty());
+    }
+
+    #[test]
+    fn native_message_requests_leave_discord_markup_and_links_local() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        let mut h = Rec::default().answer_fetch(
+            "GET",
+            &url("auto", "en", "Bonjour __PC0__ __PC1__ __PC2__"),
+            200,
+            r#"{"translation":"Hello __PC0__ __PC1__ __PC2__","sourceLanguage":"fr"}"#,
+        );
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"5","channel_id":"8","content":"Bonjour <@123> <#456> https://example.org/private","mentions":[{"id":"123","username":"member"}]}"#,
+        );
+        click(&p, &mut h, 5);
+        assert_eq!(
+            model.get(5),
+            translated("Hello @member <#456> https://example.org/private", "French")
+        );
+        assert_eq!(h.fetch_calls.len(), 1);
     }
 
     #[test]

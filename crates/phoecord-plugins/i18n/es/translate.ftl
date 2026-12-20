@@ -10,7 +10,11 @@ translate-no-text = Ese mensaje no tiene texto que traducir.
 translate-need-text = Indica `text` o `message`.
 translate-failed = No se pudo traducir: { $error }
 menu-auto-translate = Traducir automáticamente mis mensajes
-menu-translate = Traducir
+menu-translate = Traducir mensaje
+menu-dismiss-translation = Ocultar traducción
+window-channel = Idioma de destino de este canal
+window-guild = Idioma de destino de este servidor
+window-scope-hint = Se prioriza el canal, después el servidor y luego los ajustes globales. Escribe - para restablecer un idioma.
 
 # Settings tab labels (2.4.2)
 setting-sent-input = Idioma de tus mensajes

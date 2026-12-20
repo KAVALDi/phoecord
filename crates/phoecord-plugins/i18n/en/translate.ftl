@@ -10,7 +10,11 @@ translate-no-text = That message has no text to translate.
 translate-need-text = Give `text` or `message`.
 translate-failed = Could not translate: { $error }
 menu-auto-translate = Auto-translate my messages
-menu-translate = Translate
+menu-translate = Translate message
+menu-dismiss-translation = Hide translation
+window-channel = Target for this channel
+window-guild = Target for this server
+window-scope-hint = Message translations use channel, then server, then global settings. Enter - to reset an override.
 
 # Settings tab labels (2.4.2)
 setting-sent-input = Language of your messages

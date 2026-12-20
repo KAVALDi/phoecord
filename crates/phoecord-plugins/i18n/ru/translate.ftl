@@ -10,7 +10,11 @@ translate-no-text = В этом сообщении нет текста для п
 translate-need-text = Укажите `text` или `message`.
 translate-failed = Не удалось перевести: { $error }
 menu-auto-translate = Автоперевод моих сообщений
-menu-translate = Перевести
+menu-translate = Перевести сообщение
+menu-dismiss-translation = Скрыть перевод
+window-channel = Язык перевода в этом канале
+window-guild = Язык перевода на этом сервере
+window-scope-hint = Приоритет языка для сообщений — канал, затем сервер, затем общие настройки. Введите - для сброса отдельного языка.
 
 # Settings tab labels (2.4.2)
 setting-sent-input = Язык ваших сообщений

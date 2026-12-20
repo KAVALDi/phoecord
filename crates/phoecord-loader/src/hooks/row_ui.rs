@@ -376,7 +376,7 @@ static ROW_FRAMES: OnceLock<Frames> = OnceLock::new();
 /// Messages whose translation was just asked for, with the time it was asked ([`frames::now_ms`]):
 /// until their translation arrives the window is refreshed now and then, so the row draws
 /// "Translating…" (pulse included) and then the answer within a frame or two.
-static PENDING_WAKE: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
+static PENDING_WAKE: std::sync::Mutex<Vec<(u64, u32, bool)>> = std::sync::Mutex::new(Vec::new());
 /// When [`wake_on_frame`] last refreshed the window.
 static WAKE_REFRESHED: AtomicU32 = AtomicU32::new(0);
 /// How long to keep refreshing while waiting for a translation.
@@ -403,10 +403,16 @@ pub unsafe fn wake_on_frame(window: usize) {
     let model = phoecord_plugins::translate::shared_translations();
     let mut waiting = false;
     let mut landed = false;
-    pending.retain(|&(id, asked)| {
+    pending.retain(|&(id, asked, dismiss)| {
         let expired = frames::has_come(now, asked.wrapping_add(WAKE_LIMIT_MS));
         if expired {
             return false;
+        }
+        if dismiss {
+            let visible = model.offers(phoecord_plugins::translate::MENU_DISMISS, id);
+            waiting |= visible;
+            landed |= !visible;
+            return visible;
         }
         match model.get(id) {
             Some(MessageTranslation::Translating) | None => {
@@ -437,17 +443,21 @@ pub unsafe fn wake_on_frame(window: usize) {
 /// this its "Translating…" and its pulse are not drawn until the next natural frame.
 ///
 /// # Safety
-/// On the client's UI thread with its own `app`, outside a draw.
-pub unsafe fn wake_row(app: usize, message: u64) -> bool {
-    if let Ok(mut pending) = PENDING_WAKE.lock()
-        && !pending.iter().any(|&(id, _)| id == message)
-        && pending.len() < 32
-    {
-        pending.push((message, frames::now_ms()));
+/// On the client's UI thread with its own `app` and live click window, outside a draw.
+pub unsafe fn wake_row(
+    app: usize,
+    message: u64,
+    live_window: Option<usize>,
+    dismiss: bool,
+) -> bool {
+    if let Ok(mut pending) = PENDING_WAKE.lock() {
+        pending.retain(|&(id, ..)| id != message);
+        if pending.len() < 32 {
+            pending.push((message, frames::now_ms(), dismiss));
+        }
     }
-    // The click listener was given the client's window: refresh it now, so every view (the
-    // cached message rows too) draws again at the next frame, without an entity id.
-    let live_window = crate::hooks::click::last_context().map(|(window, _)| window);
+    // A native menu runs outside the plugin click router. Use its own
+    // window synchronously and never retain the pointer for future frames.
     if let Some(window) = live_window.filter(|&w| w != 0) {
         // SAFETY: a click runs on the client's UI thread, outside a draw.
         unsafe { crate::hooks::element_rules::refresh::refresh_window(window) };
@@ -1035,6 +1045,10 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
         };
         let mark = self.source.mark(id);
         let translation = self.source.translation(id);
+        if matches!(translation, Some(MessageTranslation::Translated { .. })) {
+            static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            log_once(&SEEN, "translate: message row received translated text");
+        }
         let fake = self.source.fake_nitro(id);
         let rickroll = self.source.rickroll(id);
         let role_color = self.source.role_color(id);

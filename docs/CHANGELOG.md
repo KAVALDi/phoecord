@@ -6,6 +6,8 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ### Added
 
+- Translate (fork preview). The native message menu offers Translate message or Hide translation. Channel and server target languages, embed-only text, local handling of Discord mentions and links, and redacted status events for message actions.
+
 - Spanish translation (`es`) of the app and every built-in plugin: chosen from the OS language (`es_ES`, `es_MX`, ...) or `--lang es`, and listed as "Español" in the installer's and Discord's PhoeCord settings. The CLI's terms prompt takes `sí`/`si`/`s` and the plugin install prompt `s`/`sí`/`si` in Spanish. It follows Discord's Spanish (Spain) terms, such as permission names
 - Built-in theme **Cyberpunk**, inspired by bielak's "Cyberpunk 2077" BetterDiscord theme (written from scratch for Phoenix, nothing of it copied): neon red lines under the bars and around the panels, cyan names and links, yellow mentions and selection, red buttons, black and wine-dark panels, thin red scrollbars, square boxes with a cut bottom-right corner, and the Rajdhani font (SIL OFL 1.1). `themes/cyberpunk.toml`, `docs/themes/cyberpunk.md`. Not checked live.
 - GameActivityToggle is back (#1159, P.105): while `game_activity_toggle` is on, your status does not show the game you are playing (Playing activities are dropped from the identify and from presence updates; Spotify and the custom status stay). Switch it on the Plugins page, with `phoecord toggle game_activity_toggle`, or put it on the account panel's quick toggles (`[plugins.quick_toggles]`); the change applies at once. Not checked live.
