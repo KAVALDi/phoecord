@@ -814,6 +814,19 @@ fn check_message_menu_image() {
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
     let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
     let pair = (menu.channel_id_offset, menu.message_id_offset);
+    let ids = t
+        .element_ids
+        .as_ref()
+        .map(|ids| (ids.interactivity, ids.layout.element_id))
+        .ok();
+    println!(
+        "menu-check row-actions ids={ids:?} svg={} old_builder={} more={} bar={} reply={}",
+        t.tweaks.svg.is_ok(),
+        t.hover_bar.is_ok(),
+        ix.literal_bases(b"hover-bar-more").len(),
+        ix.literal_bases(b"hover-bar").len(),
+        ix.literal_bases(b"hover-bar-reply").len()
+    );
     println!(
         "menu-check action={} separator={:?}",
         menu.layout.action_tag, menu.separator_tag
