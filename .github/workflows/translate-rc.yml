@@ -62,6 +62,7 @@ jobs:
           cargo test --locked -p phoecord-loader --lib context_menu
           cargo test --locked -p phoecord-loader --lib row_ui
           cargo test --locked -p phoecord-loader --lib strip_requires_an_owned_named_action
+          cargo test --locked -p phoecord-loader --lib pushes_sync_translations_channels_and_dismissals
       - name: Build Windows x64 and verify package
         shell: bash
         run: |
