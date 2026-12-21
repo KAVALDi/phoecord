@@ -826,6 +826,28 @@ fn check_message_menu_image() {
     );
     let component = t.hover_bar.as_ref().is_ok_and(|h| h.component.is_some());
     println!("menu-check hover component={component}");
+    let names = crate::locate::menu::icon_names(ix.image).unwrap();
+    println!(
+        "menu-check toolbar icons={:?}",
+        names
+            .iter()
+            .filter(|n| [
+                "undo",
+                "back",
+                "restore",
+                "return",
+                "close",
+                "revert",
+                "reply",
+                "language",
+                "refresh",
+                "arrowleft",
+                "reset"
+            ]
+            .iter()
+            .any(|k| n.to_lowercase().contains(k)))
+            .collect::<Vec<_>>()
+    );
     assert!(component, "Win64 GPUI component ABI not verified");
     let pair = (menu.channel_id_offset, menu.message_id_offset);
     let ids = t
