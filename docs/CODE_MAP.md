@@ -861,6 +861,12 @@ Planned in 1.1; the table is filled as each item lands.
 - `.github/workflows/translate-image.yml` runs the ignored `check_message_menu_image` test against hash-checked official Stable and Canary packages using `PHOENIX_EXE`. [Image results](https://github.com/T3M4Z/phoecord/actions/runs/50631309930) cover record size, builder targets, icon layout, row and text. They do not prove insertion, glyph availability, callback delivery or repaint.
 - `.github/workflows/translate-rc.yml` packages the Windows preview. `scripts/package/translate.ru.md` is the [Russian test guide](../scripts/package/translate.ru.md). `scripts/package/translate-diagnostics.ps1` counts fixed markers locally.
 
+### Translate Native RC4
+
+The Translate menu and row shortcut share the same menu sink. For authored messages the plugin reserves an entry, protects Discord markup, validates the response and sends a partial local `MESSAGE_UPDATE` with the selected IDs and content via `Host::emit_dispatch`. The plugin saves the original in `Entry.about`. The native flag in the IPC snapshot tells the loader to place just a caption. A real content change invalidates the undo record. The previous card is available through `replaceText = false` and for unsupported inputs.
+
+The experimental hover hook assumes a System V argument layout, synthesizes the native button context on the stack and passes a null action. Its earlier paint crash is unresolved. RC4 avoids that constructor. `header_name::action_strip` reads located element IDs in the current render and wraps an owned first action slot with a GPUI row containing the new button and original action. The button uses the normal row click registry. Unknown or ambiguous layouts omit the shortcut. [Windows image checks](https://github.com/T3M4Z/phoecord/actions/runs/50669616514) cover the ID layout, literals and SVG builders. Only live tests can confirm the actual tree, hit testing, native Markdown rendering or the effects of refreshing history.
+
 ### Translate Native RC3
 
 `translate.rs` resolves local names from gateway events, shields tokens before provider calls and computes whether content can be shown alone. The IPC result carries a default-false `replaceable` flag. No additional copy of the original is sent. `hooks/row_ui.rs` also requires a known headerless body, available builders and an owned element slot. It composes text and a caption for one frame. A later render uses Phoenix’s original element after dismissal. Unsupported rows retain the RC2 card.

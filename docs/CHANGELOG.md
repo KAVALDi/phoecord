@@ -19,6 +19,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ### Fixed
 
+- Translate Native RC4 (fork). Use local partial message updates to hand translated Markdown and restored originals to Phoenix. Insert a GPUI icon into a verified action strip and remove the separate floating shortcut.
 - Translate Native RC3 (fork). Separate the existing Translate and Hide actions when native separators are available. Add configurable frame-local replacement on plain follow-up rows, a reversible hover action and local text rendering for mentions and emoji. Keep the card for complex rows.
 - Translate Native RC2 (fork). Adopt upstream #1186 for the 2.0.101989 message menu context. Reject stale actions when the menu target changes and report insertion and redraw stages separately for the current session.
 
