@@ -101,6 +101,9 @@ pub fn current_user_sid() -> io::Result<String> {
 /// `...-p<hash of the root>`, so it never meets an installed PhoeCord's pipe.
 pub fn current_pipe_name() -> io::Result<String> {
     let sid = current_user_sid()?;
+    if let Some(id) = phoecord_core::experiment::ID {
+        return Ok(crate::ipc::pipe_name(&format!("{sid}-{id}")));
+    }
     let root = phoecord_core::portable::current()
         .map(|p| p.root().to_path_buf())
         .or_else(|| {

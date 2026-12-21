@@ -49,7 +49,9 @@ impl Default for Config {
             plugins.insert((*id).to_string(), t);
         }
         Config {
-            listen: "127.0.0.1:18463".into(),
+            listen: phoecord_core::experiment::ID
+                .map(phoecord_core::experiment::listen)
+                .unwrap_or_else(|| "127.0.0.1:18463".into()),
             intercept: vec![
                 "discord.com".into(),
                 "canary.discord.com".into(),
@@ -216,6 +218,16 @@ impl Paths {
     /// executable, `phoecord_core::portable`), else the OS config and data directories. A variable
     /// that is set always wins, so a portable run can still be pointed elsewhere.
     pub fn resolve() -> Paths {
+        if let Some(id) = phoecord_core::experiment::ID {
+            let data = dirs::data_local_dir()
+                .expect("local profile required for experimental build")
+                .join("PhoeCord-Labs")
+                .join(id);
+            return Paths {
+                config: data.join("config.toml"),
+                data,
+            };
+        }
         Paths::resolve_with(
             std::env::var_os("PHOECORD_CONFIG"),
             std::env::var_os("PHOECORD_DATA"),

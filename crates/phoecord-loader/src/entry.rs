@@ -231,7 +231,7 @@ fn run() {
         // launch` (so the next start is gate-only too); no other hook, no plugins, no transport.
         return log.log(&format!(
             "phoecord-loader {} gate-only: the access gate is the only hook",
-            env!("CARGO_PKG_VERSION")
+            phoecord_core::experiment::version()
         ));
     }
     if let Some(r) = analyze(&log) {
@@ -264,7 +264,7 @@ fn report_to_proxy(log: &Logger, r: Report) {
     }
     let msgs = [
         Msg::Hello {
-            loader_version: env!("CARGO_PKG_VERSION").to_string(),
+            loader_version: phoecord_core::experiment::version().to_string(),
             client_version: r.version.file_version.clone(),
             text_hash: r.version.text_hash.clone(),
             pid: std::process::id(),
@@ -301,7 +301,7 @@ fn analyze(log: &Logger) -> Option<Report> {
     let exe = std::env::current_exe().unwrap_or_default();
     log.log(&format!(
         "phoecord-loader {} started in {}",
-        env!("CARGO_PKG_VERSION"),
+        phoecord_core::experiment::version(),
         exe.display()
     ));
     // Set by `phoecord launch --channel phoenix` (2.2.8): in `in-process` the loader starts the

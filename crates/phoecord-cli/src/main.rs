@@ -25,6 +25,7 @@ mod verbose_log;
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use phoecord_core::experiment;
 use phoecord_i18n::{Args, Localizer, Resolved, resolve_language};
 use phoecord_installer::launch::Occupant;
 use phoecord_installer::log::Step;
@@ -364,7 +365,10 @@ fn init_logs(data: &std::path::Path) {
         .with_ansi(false)
         .with_writer(move || verbose_log::writer(&dir))
         .with_filter(tracing_subscriber::filter::dynamic_filter_fn(
-            move |meta, _| verbose_log::wanted(meta) && switch.on(),
+            move |meta, _| {
+                (experiment::ID.is_some() && meta.target() == "phoecord_lab")
+                    || (verbose_log::wanted(meta) && switch.on())
+            },
         ));
     // Portable mode: `<data>\portable.log` always gets PhoeCord's info messages, whatever the
     // switches say, written from the first line on (a launch that hangs still leaves it).
@@ -423,7 +427,8 @@ fn main() {
     for w in &resolved.warnings {
         eprintln!("{}: {w}", l10n.t("cli-warning-prefix"));
     }
-    let matches = help::localize(Cli::command(), &l10n).get_matches();
+    let matches =
+        help::localize(Cli::command().version(experiment::version()), &l10n).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if let Err(e) = dispatch(cli, paths, &resolved, &l10n) {
         if phoecord_core::portable::current().is_some() {
@@ -579,6 +584,27 @@ fn dispatch(cli: Cli, paths: Paths, resolved: &Resolved, l10n: &Localizer) -> Re
         }
         return Ok(());
     };
+    if experiment::ID.is_some() {
+        anyhow::ensure!(
+            phoecord_core::portable::current().is_none(),
+            "Use a separate non-portable directory"
+        );
+        anyhow::ensure!(
+            matches!(&cmd, Cmd::Launch { channel: Some(ChannelArg::Phoenix),
+            build, transport: None | Some(TransportArg::Proxy), command, also_inject,
+            gate_only: false, release: None, .. }
+            if build.as_deref().is_none_or(|b| b == "installed") && command.is_empty() && also_inject.is_empty())
+                || matches!(
+                    cmd,
+                    Cmd::Paths
+                        | Cmd::Sigs { .. }
+                        | Cmd::Plugins { cmd: None }
+                        | Cmd::Enable { .. }
+                        | Cmd::Disable { .. }
+                ),
+            "Experimental build: use launch --channel phoenix --build installed --transport proxy"
+        );
+    }
     // A shortcut, autostart or double click gives `run` and `launch` a console window of their own:
     // they start again without one (`detach`).
     if matches!(cmd, Cmd::Run | Cmd::Launch { .. } | Cmd::ResumeLaunch)
@@ -609,7 +635,10 @@ fn dispatch(cli: Cli, paths: Paths, resolved: &Resolved, l10n: &Localizer) -> Re
                 let listen = Config::load(&paths.config)
                     .map(|c| c.listen)
                     .unwrap_or_else(|_| Config::default().listen);
-                wait_for_old_client(pid, &listen);
+                wait_for_old_client(
+                    pid,
+                    &experiment::ID.map(experiment::listen).unwrap_or(listen),
+                );
             }
             let launch = Launch {
                 command,
@@ -804,6 +833,9 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 /// The folder of the proxy CA (`ca.pem` + `ca.key`): the data folder, or in portable mode the
 /// PC's one PhoeCord CA (the installed PhoeCord's, else the shared portable one, made once).
 pub(crate) fn ca_dir(paths: &Paths) -> Result<std::path::PathBuf> {
+    if experiment::ID.is_some() {
+        return Ok(Paths::resolve_with(None, None, None).data);
+    }
     if phoecord_core::portable::current().is_none() {
         return Ok(paths.data.clone());
     }
@@ -826,6 +858,9 @@ pub(crate) fn ca_dir(paths: &Paths) -> Result<std::path::PathBuf> {
 
 /// [`ca_dir`] for display only: creates nothing (the shared folder when the PC has no CA yet).
 fn ca_dir_shown(paths: &Paths) -> std::path::PathBuf {
+    if experiment::ID.is_some() {
+        return Paths::resolve_with(None, None, None).data;
+    }
     if phoecord_core::portable::current().is_none() {
         return paths.data.clone();
     }
@@ -969,14 +1004,25 @@ async fn run(
     }
     // `run` is what autostart starts and `launch` starts the client: both keep the loader in place,
     // before Discord can load the DLL.
-    reconcile_loader(l10n);
-    timing::step("loader file check");
-    reconcile_discord_autostart();
+    if experiment::ID.is_none() {
+        reconcile_loader(l10n);
+        timing::step("loader file check");
+        reconcile_discord_autostart();
+    }
     timing::step("Discord autostart entries");
     let cfg = Config::load_or_init(&paths.config)?;
     // Early-access Phoenix (ordinary Discord's own): PhoeCord's own Phoenix install into `clients`
     // once, and the "Discord Phoenix (PhoeCord)" shortcut for it.
-    let cfg = early_access::startup(&paths, &cfg, l10n).unwrap_or(cfg);
+    let cfg = if let Some(id) = experiment::ID {
+        let mut cfg = cfg;
+        cfg.listen = experiment::listen(id);
+        cfg.phoenix.transport = PhoenixTransport::Proxy;
+        cfg.phoenix.also_inject.clear();
+        tracing::info!(target: "phoecord_lab","experiment: cli {} updates disabled, proxy {}",experiment::version(),cfg.listen);
+        cfg
+    } else {
+        early_access::startup(&paths, &cfg, l10n).unwrap_or(cfg)
+    };
     timing::step("config and early-access shortcuts");
     // Portable mode (M7): a launch never goes through a proxy this folder did not start (the
     // installed PhoeCord's, with the PC's config and plugins). It reuses its own recorded proxy
@@ -1050,7 +1096,7 @@ async fn run(
             // Phoenix on the proxy trusts only the OS store: with PhoeCord's CA not in it, every
             // connection fails and the client never gets past its start. Say so instead.
             if let ClientStart::Injected(_) = &start {
-                let ca_pem = paths.data.join("ca.pem");
+                let ca_pem = ca_dir(&paths)?.join("ca.pem");
                 // Portable: trusted below, once this launch owns the proxy, and only for it.
                 if !portable
                     && phoecord_installer::ca::is_untrusted(
@@ -1076,6 +1122,14 @@ async fn run(
         timing::step("proxy probe");
         match occupant {
             Occupant::PhoeCord(version) => {
+                anyhow::ensure!(
+                    experiment::compatible(&version),
+                    "Incompatible proxy on {listen}, expected {}",
+                    experiment::version()
+                );
+                if experiment::ID.is_some() {
+                    tracing::info!(target: "phoecord_lab","experiment: reusing verified proxy {version}");
+                }
                 if let Some(start) = client_start.take() {
                     if dry_run {
                         tracing::info!(
@@ -1125,11 +1179,15 @@ async fn run(
     proxy.spawn_reloader();
     // The loader inside the client reports here (Windows only; elsewhere this does nothing).
     // Its message-menu hook (2.3.5) lists and runs plugin entries through this proxy's chain.
-    phoecord_proxy::ipc::set_ui(proxy.clone());
-    phoecord_proxy::ipc::spawn(proxy.paths.config.clone());
+
     let listener = server::bind(&listen)
         .await
         .with_context(|| tf(l10n, "cli-err-listen", &[("listen", &listen)]))?;
+    phoecord_proxy::ipc::set_ui(proxy.clone());
+    phoecord_proxy::ipc::spawn(proxy.paths.config.clone());
+    if experiment::ID.is_some() {
+        tracing::info!(target: "phoecord_lab","experiment: proxy {} listening on {listen}",experiment::version());
+    }
     timing::step("proxy: listener bound");
     // Portable: say where this folder's proxy listens, so a second launch from it reuses it.
     let _portable_record = if portable && client_start.is_some() {
@@ -1537,6 +1595,14 @@ fn client_start_for(
         (None, Some(r)) => r.client,
         (None, None) => choose_in(&clients, want, l.restart_client.as_deref())?,
     };
+    if experiment::ID.is_some() {
+        let start = phoenix_start(l, l.gate_only, cfg, &client, listen, paths, l10n)?;
+        anyhow::ensure!(
+            matches!(start, ClientStart::Injected(_)),
+            "Expected a proxy launch with the packaged loader"
+        );
+        return Ok(start);
+    }
     if is_early_access(&client) {
         return early_access_start(l, cfg, &client, listen, paths, l10n);
     }
@@ -1660,7 +1726,21 @@ fn phoenix_start(
     // says so. Disarmed once the transport is chosen.
     let slow_start = SlowStartSplash::arm(paths, l10n);
     let env = phoecord_installer::system::Env::system()?;
-    let loader = phoecord_installer::loader::default_source(&env);
+    let loader = if experiment::ID.is_some() {
+        let dll = std::env::current_exe()?
+            .with_file_name("loader")
+            .join("version.dll");
+        let digest =
+            phoecord_installer::loader::file_sha256(&dll)?.context("Missing loader/version.dll")?;
+        anyhow::ensure!(
+            Some(digest.as_str()) == option_env!("PHOECORD_LOADER_SHA256"),
+            "Unexpected loader/version.dll, extract the complete experimental ZIP"
+        );
+        tracing::info!(target: "phoecord_lab","experiment: verified loader {} sha256 {digest}",experiment::version());
+        dll
+    } else {
+        phoecord_installer::loader::default_source(&env)
+    };
     let signatures = cfg!(windows)
         .then(phoecord_core::portable::local_app_data)
         .and_then(phoecord_loader::signatures::default_dir);
@@ -2189,6 +2269,9 @@ fn start_injected(s: &phoecord_installer::phoenix::Injected, l10n: &Localizer) -
     #[cfg(not(unix))]
     let spawned = phoecord_installer::phoenix::spawn(s);
     let pid = spawned.with_context(|| l10n.t("cli-err-start-discord"))?;
+    if experiment::ID.is_some() {
+        tracing::info!(target: "phoecord_lab","experiment: cli {} launched pid {pid}",experiment::version());
+    }
     println!(
         "{}",
         tf(

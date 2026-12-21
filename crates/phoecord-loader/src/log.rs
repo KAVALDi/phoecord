@@ -68,6 +68,14 @@ pub fn data_dir_from_env() -> Option<PathBuf> {
 /// Default location: from the `LOCALAPPDATA` environment variable on Windows, in PhoeCord's data
 /// folder on Linux.
 pub fn default_log_path() -> Option<PathBuf> {
+    #[cfg(any(feature = "dll", feature = "player"))]
+    if phoecord_core::experiment::ID.is_some() {
+        return Some(
+            phoecord_transport::config::Paths::resolve()
+                .data
+                .join("loader.log"),
+        );
+    }
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         return data_dir_from_env().map(|d| d.join("loader.log"));
     }

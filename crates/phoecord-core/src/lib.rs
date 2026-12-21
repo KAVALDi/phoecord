@@ -5,6 +5,7 @@
 
 pub mod archived;
 pub mod etf;
+pub mod experiment;
 pub mod message_facts;
 pub mod modal;
 pub mod plugin;
