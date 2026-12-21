@@ -245,12 +245,6 @@ pub struct Click {
     pub key: usize,
 }
 
-/// A toolbar placeholder is an empty Div. Never append twice on another layout pass.
-#[cfg(all(native_hooks, feature = "dll"))]
-pub(super) fn empty_slot(mem: &dyn Memory, div: usize, layout: &ChildrenLayout) -> bool {
-    children_of(mem, div, layout, 0).is_ok_and(|list| list.len == 0)
-}
-
 /// A built [`Block`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Built {
@@ -2412,6 +2406,20 @@ impl Builders {
         // written over without being dropped.
         unsafe { (out as *mut [usize; ANY_ELEMENT_WORDS]).write(words) };
         Ok(built.clickable)
+    }
+
+    /// Fallback for an inactive component. Always initializes its return slot.
+    ///
+    /// # Safety
+    /// As [`Builders::append`].
+    #[cfg(all(native_hooks, feature = "dll"))]
+    pub(super) unsafe fn empty_element(&self) -> [usize; 4] {
+        // SAFETY: the component is running on the GPUI thread with the live builders.
+        unsafe {
+            self.make(Child::EmptyDiv)
+                .expect("empty Div needs no optional builders")
+                .0
+        }
     }
 
     /// One child as an `AnyElement`.

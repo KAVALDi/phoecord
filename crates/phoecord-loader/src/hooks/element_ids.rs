@@ -415,10 +415,6 @@ fn watch(target: usize, data: PathBuf, build: Option<String>) {
             write_dump(&data, control.dump, &build, &log);
             wrote = Instant::now();
         }
-        #[cfg(feature = "dll")]
-        if super::toolbar::wanted() && !hooked() && sync_hook(target, true).is_err() {
-            super::toolbar::layout_failed();
-        }
         if ANCHORS_WANT.load(Ordering::Acquire) && !hooked() {
             match sync_hook(target, true) {
                 Ok(()) => log.log("element ids: container layout hooked for the panel buttons"),
@@ -497,8 +493,6 @@ fn sync_hook(target: usize, wanted: bool) -> Result<(), String> {
         || RULES_WANT.load(Ordering::Acquire)
         || ACTIVE.load(Ordering::Acquire)
         || ANCHORS_WANT.load(Ordering::Acquire);
-    #[cfg(feature = "dll")]
-    let wanted = wanted || super::toolbar::wanted();
     let hooked = hook.as_ref().is_some_and(|(_, h)| h.is_enabled());
     match (wanted, hooked) {
         (true, false) => put_in(&mut hook, target),
@@ -527,7 +521,7 @@ pub(crate) fn want_for_rules(on: bool) -> Result<bool, String> {
 }
 
 /// Whether the shared detour is in.
-pub(super) fn hooked() -> bool {
+fn hooked() -> bool {
     HOOK.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
@@ -759,16 +753,6 @@ unsafe fn run(call: Call) -> usize {
         }
     }
     let _leave = Leave(entered.map(|e| e.depth));
-    #[cfg(feature = "dll")]
-    if super::toolbar::wanted()
-        && panic::catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: this is the live container before layout, as in enter.
-            unsafe { toolbar_slot(&call) }
-        }))
-        .is_err()
-    {
-        super::toolbar::layout_failed();
-    }
     // The panel buttons' anchors, before the rules: a theme's rule for the pair wins.
     let mut anchor = None;
     if ANCHORS_WANT.load(Ordering::Relaxed) {
@@ -1102,10 +1086,6 @@ impl<'a> Stack<'a> {
                 let (ptr, len) = (word(8), word(16));
                 let end = ptr.checked_add(len)?;
                 if !(self.found.image.contains(&ptr) && end <= self.found.image.end) {
-                    #[cfg(feature = "dll")]
-                    if let Some(name) = super::toolbar::known_static(ptr, len) {
-                        return Some(name);
-                    }
                     return None;
                 }
                 (ptr as *const u8, len)
@@ -1125,27 +1105,6 @@ impl<'a> Stack<'a> {
         // pointer leads to.
         Some(unsafe { std::slice::from_raw_parts(ptr, len) })
     }
-}
-
-/// Only inspect the current container, never inherit an ancestor's marker.
-#[cfg(feature = "dll")]
-unsafe fn toolbar_slot(call: &Call) -> Option<()> {
-    let found = FOUND.get()?;
-    let [window, _, env, ..] = call.x;
-    // SAFETY: same current layout closure, boxed interactivity and stack as enter().
-    let (div, stack) = unsafe {
-        let div = read_ptr(env)?;
-        let inter = read_ptr(div + found.ids.interactivity)?;
-        if *((inter + found.ids.layout.element_id) as *const u8) == NO_ID {
-            return None;
-        }
-        (div, Stack::of(window, &found.ids.layout.id_stack, found)?)
-    };
-    let last = stack.len().checked_sub(1)?;
-    let name = stack.name(last)?;
-    // SAFETY: exclusively the current Div, before its child list is visited.
-    unsafe { super::toolbar::layout(div, name) };
-    Some(())
 }
 
 /// A hook's way in and out on Win64, from the reference mod `elements/win64.rs`: [`enter`] reads the

@@ -1,10 +1,10 @@
-//! Win64 Phoenix action rows are reference-counted nodes, not GPUI Divs.
-//! Give the row an empty, named node. Only once GPUI starts layout of that
-//! slot do we build an actual GPUI child, with the regular row click route.
+//! Win64 hover actions live in a Leyline tree. Insert a renderable component
+//! while the row is owned by its builder. Its closure and the resulting GPUI
+//! click listener each own a copy of the exact message/channel pair.
 use super::{
     ProcessMemory,
     abi::Memory,
-    element::{self, Builders, ChildrenLayout},
+    element::{self, Builders, Child},
     kit_draw::KitDraw,
 };
 use crate::{
@@ -17,19 +17,16 @@ use crate::{
 use phoecord_plugins::translate::{MessageTranslation, shared_translations};
 use std::{
     cell::Cell,
-    collections::HashMap,
     sync::{
-        LazyLock, Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
 pub(super) const KEY_BASE: usize = 1 << 16;
-const LIMIT: usize = super::click::CALLBACKS / 2;
-
+pub(super) const CLICK_KEY: usize = super::row_ui::ROW_KEYS + KEY_BASE;
 pub(super) fn toolbar_key(key: usize) -> bool {
-    let base = super::row_ui::ROW_KEYS + KEY_BASE;
-    (base..base + 2 * LIMIT).contains(&key)
+    key == CLICK_KEY
 }
 
 pub(super) fn listener(built: &element::Built) {
@@ -45,7 +42,6 @@ pub(super) fn listener(built: &element::Built) {
         event(21, "style missing");
     }
 }
-const PREFIX: &str = "pct5-";
 static WANTED: AtomicBool = AtomicBool::new(false);
 static BUILDERS: OnceLock<Builders> = OnceLock::new();
 static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -65,63 +61,79 @@ pub fn activate() {
 pub(super) fn wanted() -> bool {
     WANTED.load(Ordering::Acquire)
 }
-pub(super) fn layout_failed() {
-    WANTED.store(false, Ordering::Release);
-    event(0, "layout disabled");
-}
 pub(super) fn provide(builders: Builders) {
     let _ = BUILDERS.set(builders);
 }
 
-// Slots are never rebound. A retained listener must not act on a different
-// message even if GPUI keeps it after a row has been recycled.
+// The client owns both reference counts. Payloads contain no Rust resources,
+// and both vtables advertise the exact layout after the two count words.
+#[repr(C)]
+struct Owned<T> {
+    strong: usize,
+    weak: usize,
+    value: T,
+}
+
+unsafe fn owned<T: Copy>(alloc: super::click::Alloc, value: T) -> Option<usize> {
+    const { assert!(align_of::<T>() <= align_of::<usize>()) };
+    // SAFETY: fresh client allocation, subsequently released by the client.
+    unsafe {
+        let p = alloc(size_of::<Owned<T>>(), align_of::<Owned<T>>()) as *mut Owned<T>;
+        if p.is_null() {
+            return None;
+        }
+        p.write(Owned {
+            strong: 1,
+            weak: 1,
+            value,
+        });
+        Some(p as usize)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Binding {
     message: u64,
     channel: u64,
 }
-#[derive(Default)]
-struct Slots {
-    by_message: HashMap<u64, usize>,
-    by_ptr: HashMap<usize, &'static str>,
-    items: Vec<(Binding, &'static str)>,
-}
-static SLOTS: LazyLock<Mutex<Slots>> = LazyLock::new(Default::default);
-fn slots() -> std::sync::MutexGuard<'static, Slots> {
-    SLOTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-impl Slots {
-    fn bind(&mut self, b: Binding) -> Option<&'static str> {
-        if let Some(&key) = self.by_message.get(&b.message) {
-            let (old, name) = self.items[key];
-            return (old == b).then_some(name);
-        }
-        let key = self.items.len();
-        if key >= LIMIT {
-            return None;
-        }
-        // Both setters accept a static string. Bound process-lifetime storage
-        // separately from the text interner. No message or channel in the id.
-        let name: &'static str = Box::leak(format!("{PREFIX}{key:08x}").into_boxed_str());
-        self.by_ptr.insert(name.as_ptr() as usize, name);
-        self.by_message.insert(b.message, key);
-        self.items.push((b, name));
-        Some(name)
-    }
-    fn lookup(&self, name: &[u8]) -> Option<(usize, Binding)> {
-        let hex = std::str::from_utf8(name.strip_prefix(PREFIX.as_bytes())?).ok()?;
-        let key = usize::from_str_radix(hex, 16).ok()?;
-        let (b, label) = *self.items.get(key)?;
-        (name == label.as_bytes()).then_some((key, b))
-    }
-}
-pub(super) fn known_static(ptr: usize, len: usize) -> Option<&'static [u8]> {
-    if !wanted() || len != PREFIX.len() + 8 {
-        return None;
-    }
-    slots().by_ptr.get(&ptr).map(|name| name.as_bytes())
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PressData {
+    target: Binding,
+    restore: bool,
 }
 
+thread_local! {
+    static DRAWING: Cell<Option<PressData>> = const { Cell::new(None) };
+    static CLICKING: Cell<Option<PressData>> = const { Cell::new(None) };
+}
+
+fn scoped<R>(
+    slot: &'static std::thread::LocalKey<Cell<Option<PressData>>>,
+    data: PressData,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Reset(
+        &'static std::thread::LocalKey<Cell<Option<PressData>>>,
+        Option<PressData>,
+    );
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+    let _reset = Reset(slot, slot.replace(Some(data)));
+    f()
+}
+
+pub(super) fn dispatch(data: PressData, f: impl FnOnce()) {
+    scoped(&CLICKING, data, f)
+}
+
+pub(super) unsafe fn press_box(alloc: super::click::Alloc) -> Option<usize> {
+    // SAFETY: the click handler transfers the allocation to a matching Fn vtable.
+    unsafe { owned(alloc, DRAWING.get()?) }
+}
 impl Binding {
     fn translated(self) -> Option<bool> {
         let model = shared_translations();
@@ -137,9 +149,10 @@ impl Binding {
 }
 
 pub(super) fn action(key: usize) -> Option<RowAction> {
-    let index = key.checked_sub(KEY_BASE)?;
-    let b = slots().items.get(index / 2)?.0;
-    let restore = index % 2 == 1;
+    if key != KEY_BASE {
+        return None;
+    }
+    let PressData { target: b, restore } = CLICKING.get()?;
     if b.translated() != Some(restore) {
         event(1, "stale click");
         return None;
@@ -154,74 +167,102 @@ pub(super) fn action(key: usize) -> Option<RowAction> {
     })
 }
 
-/// Called before GPUI visits this Div's children, only on the UI thread.
-pub(super) unsafe fn layout(div: usize, name: &[u8]) {
-    if name == b"hover-bar" {
-        event(2, "container laid out");
-    }
-    if !name.starts_with(PREFIX.as_bytes()) {
-        return;
-    }
-    let Some((key, b)) = slots().lookup(name) else {
-        return;
-    };
-    event(3, "slot laid out");
-    let (Some(client), Some(builders), Some(restore)) =
-        (CLIENT.get(), BUILDERS.get(), b.translated())
-    else {
-        return;
-    };
-    static LAYOUT: OnceLock<Option<ChildrenLayout>> = OnceLock::new();
-    // SAFETY: the live GPUI builders on their UI thread.
-    let layout = LAYOUT.get_or_init(|| unsafe { builders.probe_children(&ProcessMemory) }.ok());
-    let Some(layout) = layout else {
-        event(4, "children unknown");
-        return;
-    };
-    if !element::empty_slot(&ProcessMemory, div, layout) {
-        event(5, "slot occupied");
-        return;
-    }
-    let press = Press {
-        id: format!("pc-quick-{key}"),
-        key: KEY_BASE + 2 * key + usize::from(restore),
-    };
-    let tone = if restore { Tone::Success } else { Tone::Accent };
-    let button = quick_button(
-        press,
-        client.labels[usize::from(restore)].clone(),
-        tone,
-        restore,
-    );
-    let kit = KitDraw {
-        builders,
-        key_base: super::row_ui::ROW_KEYS,
-    };
-    // SAFETY: the slot belongs to this layout. A fresh child moves in exactly once.
-    let ok = unsafe {
-        kit.draw(&button)
-            .is_some_and(|child| builders.push_into(div, child).is_ok())
-    };
-    if ok {
-        event(6, "action inserted");
-        if restore {
-            event(7, "restore inserted");
+type Render =
+    unsafe extern "C-unwind" fn(*mut [usize; 4], *const Binding, usize, usize) -> *mut [usize; 4];
+
+#[repr(C)]
+struct Renderer {
+    drop_in_place: usize,
+    size: usize,
+    align: usize,
+    calls: [Render; 3],
+}
+static RENDERER: Renderer = Renderer {
+    drop_in_place: 0,
+    size: size_of::<Binding>(),
+    align: align_of::<Binding>(),
+    calls: [render; 3],
+};
+
+unsafe extern "C-unwind" fn render(
+    out: *mut [usize; 4],
+    data: *const Binding,
+    _window: usize,
+    _app: usize,
+) -> *mut [usize; 4] {
+    let builders = BUILDERS.get().expect("prepared");
+    let drawn = std::panic::catch_unwind(|| {
+        event(3, "component rendered");
+        // SAFETY: the live closure carries exactly one Binding.
+        let b = unsafe { data.read() };
+        let restore = b.translated()?;
+        let client = CLIENT.get()?;
+        let press = Press {
+            id: "pc-translate-action".into(),
+            key: KEY_BASE,
+        };
+        let tone = if restore { Tone::Success } else { Tone::Accent };
+        let button = quick_button(
+            press,
+            client.labels[usize::from(restore)].clone(),
+            tone,
+            restore,
+        );
+        let kit = KitDraw {
+            builders,
+            key_base: super::row_ui::ROW_KEYS,
+        };
+        let child = scoped(&DRAWING, PressData { target: b, restore }, || {
+            // SAFETY: Phoenix invokes its component on the GPUI thread.
+            unsafe { kit.draw(&button) }
+        });
+        if let Some(Child::Ready(words)) = child {
+            event(6, "action inserted");
+            if restore {
+                event(7, "restore inserted");
+            }
+            Some(words)
+        } else {
+            None
         }
-    } else {
-        event(8, "insertion refused");
+    })
+    .ok()
+    .flatten();
+    // SAFETY: always initialize the caller's result with one live AnyElement,
+    // even if the message left the model while the host retained its node.
+    unsafe {
+        out.write(drawn.unwrap_or_else(|| {
+            event(8, "insertion refused");
+            builders.empty_element()
+        }));
     }
+    out
 }
 
 type Build = unsafe extern "C-unwind" fn(usize, usize, u8) -> usize;
 type Wrap = unsafe extern "C-unwind" fn(usize, f32) -> usize;
-type Name = unsafe extern "C-unwind" fn(usize, *const u8, usize) -> usize;
+#[repr(C, align(16))]
+struct Component([std::mem::MaybeUninit<u8>; 0x168]);
+#[repr(C, align(16))]
+struct Fallback([std::mem::MaybeUninit<u8>; 0x100]);
+type BoxNode = unsafe extern "C-unwind" fn(*mut Fallback, usize) -> *mut Fallback;
+type Make = unsafe extern "C-unwind" fn(
+    *mut Component,
+    *const u8,
+    usize,
+    usize,
+    *const Renderer,
+    *mut Fallback,
+) -> *mut Component;
+type Push = unsafe extern "C-unwind" fn(usize, *mut Component) -> usize;
 struct Client {
     build: Build,
     wrap: Wrap,
     new: unsafe extern "C-unwind" fn() -> usize,
-    name: Name,
-    test: Name,
-    append: unsafe extern "C-unwind" fn(usize, usize) -> usize,
+    make: Make,
+    boxer: BoxNode,
+    push: Push,
+    alloc: super::click::Alloc,
     labels: [String; 2],
 }
 
@@ -293,8 +334,13 @@ unsafe fn first(owner: usize, slot: usize, before: usize) -> bool {
         return false;
     }
     let last = ptr + before * 32;
-    if ProcessMemory.word(last).map(|w| w as u32) != Some(0)
-        || ProcessMemory.word(last + 8) != Some(slot)
+    let Some(component) = ProcessMemory.word(last + 8) else {
+        return false;
+    };
+    if ProcessMemory.word(last).map(|w| w as u32) != Some(10)
+        || component < 65536
+        || !component.is_multiple_of(8)
+        || component.checked_add(8).and_then(|p| ProcessMemory.word(p)) != Some(slot)
     {
         return false;
     }
@@ -313,35 +359,31 @@ unsafe extern "C-unwind" fn wrap(content: usize, opacity: f32) -> usize {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         event(11, "wrap entered");
         let Some(b) = ACTIVE.take() else { return };
-        if !wanted() || !super::element_ids::hooked() {
-            event(17, "layout pending");
-            return;
-        }
-        if b.translated().is_none() {
+        if !wanted() || b.translated().is_none() {
             return;
         }
         event(16, "message bound");
-        let Some(name) = slots().bind(b) else {
-            event(12, "binding refused");
-            return;
-        };
         let count = children(&ProcessMemory, content).map(|(_, n)| n);
-        // SAFETY: the three functions and ownership transfer are the exact
-        // sequence used by wrap. No native action, icon or callback is forged.
+        // SAFETY: the locator checks the Win64 component constructor, closure
+        // ABI and move into the same node list as the native action buttons.
         unsafe {
-            let slot = (client.new)();
-            if slot == 0 {
+            let Some(slot) = owned(client.alloc, b) else {
+                event(12, "binding refused");
                 return;
-            }
-            let slot = (client.name)(slot, name.as_ptr(), name.len());
-            if slot == 0 {
-                return;
-            }
-            let slot = (client.test)(slot, name.as_ptr(), name.len());
-            if slot == 0 {
-                return;
-            }
-            owner.set((client.append)(content, slot));
+            };
+            let mut element = std::mem::MaybeUninit::<Component>::uninit();
+            let key = b"pc-translate";
+            let mut fallback = std::mem::MaybeUninit::<Fallback>::uninit();
+            (client.boxer)(fallback.as_mut_ptr(), (client.new)());
+            (client.make)(
+                element.as_mut_ptr(),
+                key.as_ptr(),
+                key.len(),
+                slot,
+                &RENDERER,
+                fallback.as_mut_ptr(),
+            );
+            owner.set((client.push)(content, element.as_mut_ptr()));
             if count.is_some_and(|n| first(owner.get(), slot, n)) {
                 event(13, "slot first");
             } else {
@@ -361,22 +403,23 @@ pub unsafe fn prepare(
     scan: &crate::found::Scan<'_>,
     base: usize,
 ) -> bool {
-    if !cfg!(windows) || super::skip::skipped("hover_bar") || super::skip::skipped("element_ids") {
+    if !cfg!(windows) || super::skip::skipped("hover_bar") {
         return false;
     }
-    let Some(builders) = BUILDERS.get() else {
+    let Some(builders) = BUILDERS.get().filter(|b| b.clicks.is_some()) else {
         log.log("translate: toolbar disabled or row controls unavailable");
         return false;
     };
     let Some(h) = scan
         .structural
         .and_then(|s| s.targets.hover_bar.as_ref().ok())
-        .filter(|h| h.mount.is_some())
+        .filter(|h| h.mount.is_some() && h.component.is_some())
     else {
         log.log("translate: toolbar unsupported node ABI");
         return false;
     };
-    let [new, name, test] = h.mount.unwrap();
+    let [new, _, _] = h.mount.unwrap();
+    let [make, push, boxer] = h.component.unwrap();
     let config = phoecord_transport::config::Config::load(
         &phoecord_transport::config::Paths::resolve().config,
     )
@@ -404,12 +447,10 @@ pub unsafe fn prepare(
                     new: std::mem::transmute::<usize, unsafe extern "C-unwind" fn() -> usize>(
                         base + new,
                     ),
-                    name: std::mem::transmute::<usize, Name>(base + name),
-                    test: std::mem::transmute::<usize, Name>(base + test),
-                    append: std::mem::transmute::<
-                        usize,
-                        unsafe extern "C-unwind" fn(usize, usize) -> usize,
-                    >(base + h.append),
+                    make: std::mem::transmute::<usize, Make>(base + make),
+                    boxer: std::mem::transmute::<usize, BoxNode>(base + boxer),
+                    push: std::mem::transmute::<usize, Push>(base + push),
+                    alloc: builders.clicks.unwrap().alloc,
                     labels: [
                         tr.t("phoenix-translate-button"),
                         tr.t("phoenix-translate-original"),
@@ -437,26 +478,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stable_slot_never_retargets_or_exposes_ids() {
-        let mut map = Slots::default();
-        let a = Binding {
-            message: 123456789,
-            channel: 234567891,
+    fn retained_press_survives_many_draws_and_nested_dispatch() {
+        let data = |message| PressData {
+            target: Binding {
+                message,
+                channel: 8,
+            },
+            restore: false,
         };
-        let b = Binding {
-            message: a.message + 1,
-            ..a
+        unsafe extern "C-unwind" fn alloc(size: usize, align: usize) -> usize {
+            assert_eq!(size, size_of::<Owned<PressData>>());
+            assert_eq!(align, align_of::<Owned<PressData>>());
+            Box::into_raw(Box::<Owned<PressData>>::new_uninit()) as usize
+        }
+        let make = |i| {
+            scoped(&DRAWING, data(i), || {
+                // SAFETY: stand-in allocator returns the exact client box layout.
+                unsafe { Box::from_raw(press_box(alloc).unwrap() as *mut Owned<PressData>) }
+            })
         };
-        let first = map.bind(a).unwrap();
-        let second = map.bind(b).unwrap();
-        assert_ne!(first, second);
-        assert!(!first.contains("123456789"));
-        assert_eq!(map.bind(a), Some(first));
-        assert_eq!(map.bind(Binding { channel: 0, ..a }), None);
-        assert_eq!(map.lookup(first.as_bytes()), Some((0, a)));
-        assert_eq!(map.lookup(second.as_bytes()), Some((1, b)));
-        assert_eq!(map.lookup(b"pct5-1"), None);
-        assert_eq!(map.lookup(b"hover-bar-more"), None);
+        let retained = make(1);
+        assert_eq!((retained.strong, retained.weak), (1, 1));
+        assert_eq!(std::mem::offset_of!(Owned<PressData>, value), 16);
+        for i in 2..10002 {
+            assert_eq!(make(i).value, data(i));
+        }
+        dispatch(retained.value, || {
+            dispatch(data(2), || assert_eq!(CLICKING.get(), Some(data(2))));
+            assert_eq!(CLICKING.get(), Some(data(1)));
+        });
+        assert_eq!(CLICKING.get(), None);
+        assert_eq!(DRAWING.get(), None);
     }
 
     #[test]
@@ -467,17 +519,21 @@ mod tests {
             channel: 987654321045670002,
         };
         model.put_channel(b.message, b.channel);
-        let id = slots().bind(b).unwrap();
-        let key = KEY_BASE + 2 * slots().lookup(id.as_bytes()).unwrap().0;
+        let click = |restore| {
+            scoped(&CLICKING, PressData { target: b, restore }, || {
+                action(KEY_BASE)
+            })
+        };
+        assert_eq!(action(KEY_BASE), None);
         assert_eq!(
-            action(key),
+            click(false),
             Some(RowAction::Translate {
                 message: b.message,
                 channel: b.channel
             })
         );
         model.put(b.message, MessageTranslation::Translating);
-        assert_eq!(action(key), None);
+        assert_eq!(click(false), None);
         for native in [true, false] {
             model.put(
                 b.message,
@@ -487,20 +543,22 @@ mod tests {
                     source_language: String::new(),
                 },
             );
-            assert_eq!(action(key), None);
-            assert_eq!(action(key + 1), Some(RowAction::Dismiss(b.message)));
+            assert_eq!(click(false), None);
+            assert_eq!(click(true), Some(RowAction::Dismiss(b.message)));
         }
         model.dismiss(b.message);
-        assert_eq!(action(key + 1), None);
+        assert_eq!(click(true), None);
         model.put_channel(b.message, b.channel + 1);
-        assert_eq!(action(key), None);
+        assert_eq!(click(false), None);
     }
 
     #[test]
     fn native_smallvec_reorders_only_a_verified_new_child() {
         for n in [1, 3, 7, 17, 31] {
             let mut list: Vec<[usize; 4]> = (0..=n).map(|i| [0, 65536 + i * 8, i, 0]).collect();
-            let slot = list[n][1];
+            let slot = 65536 + n * 8;
+            let component = [0usize, slot];
+            list[n] = [10, component.as_ptr() as usize, 0, 0];
             let old = list.clone();
             let mut owner = [0usize; 32];
             owner[0] = 1;
