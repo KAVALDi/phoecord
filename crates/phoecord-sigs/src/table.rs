@@ -813,6 +813,44 @@ fn check_message_menu_image() {
     let l = &t.layouts;
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
     let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
+    use crate::locate::favorite_media as media;
+    let poster = media::favorite_media(&ix).and_then(|m| media::poster(&ix, &m));
+    println!("menu-check poster={poster:x?}");
+    let h = crate::locate::hover_bar::hover_bar(&ix).unwrap();
+    let append = ix.func(h.append).unwrap().calls();
+    let push = ix.func(append[1]).unwrap();
+    let show = |tag: &str, addr: usize| {
+        use iced_x86::{Decoder, Formatter, IntelFormatter};
+        let Ok(f) = ix.func(addr) else { return };
+        let mut fmt = IntelFormatter::new();
+        let mut decoder =
+            Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
+        let mut text = String::new();
+        for ins in (&mut decoder).into_iter().take(55) {
+            fmt.format(&ins, &mut text);
+            text.push(';');
+        }
+        println!("menu-check {tag} {addr:x} size={} {text}", f.size());
+    };
+    if let Ok(p) = poster {
+        show("component", p.component);
+        show("push", p.push);
+    }
+    let mut candidates = Vec::new();
+    for x in push.callers().iter() {
+        let f = ix.func(x.start).unwrap();
+        let calls = f.calls();
+        if f.size() < 600 && calls.contains(&append[0]) {
+            candidates.push((f.start, f.size(), calls.len()));
+        }
+    }
+    println!(
+        "menu-check siblings={:x?}",
+        &candidates[..candidates.len().min(35)]
+    );
+    for &(addr, _, _) in candidates.iter().filter(|(_, _, c)| *c > 2).take(7) {
+        show("node-child", addr);
+    }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
     println!("menu-check hover mount={mount}");
     assert!(mount, "Win64 toolbar node ABI not verified");
