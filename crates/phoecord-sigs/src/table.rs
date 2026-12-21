@@ -818,38 +818,46 @@ fn check_message_menu_image() {
         use iced_x86::{Decoder, Formatter, IntelFormatter};
         let call = |addr, i: usize| ix.func(addr).unwrap().calls()[i];
         let wrap = ix.func(h.wrap).unwrap();
-        let other = wrap
-            .callers()
-            .iter()
-            .find(|f| f.start != h.build)
+        let more = ix
+            .flat_loaders(
+                ix.literal_bases(b"hover-bar-more")[0]..ix.literal_bases(b"hover-bar-more")[0] + 1,
+            )
+            .one("more")
             .unwrap()
             .start;
         let ctor = call(h.wrap, 0);
         let id = call(h.wrap, 1);
-        let caller = ix
-            .func(h.build)
-            .unwrap()
-            .callers()
-            .iter()
-            .next()
-            .unwrap()
-            .start;
+        let set = call(
+            more,
+            ix.func(more)
+                .unwrap()
+                .calls()
+                .iter()
+                .position(|v| *v == h.button)
+                .unwrap()
+                + 1,
+        );
+        println!(
+            "menu-check names id={} second={} len={} build={}",
+            set == id,
+            set == call(h.wrap, 2),
+            wrap.calls().len(),
+            h.build
+        );
         for (name, addr) in [
-            ("ctor", ctor),
-            ("id", id),
-            ("inner", call(h.append, 1)),
-            ("unique", call(h.append, 0)),
-            ("caller", caller),
-            ("other", other),
-            ("button", h.button),
-            ("inter", h.interactivity),
+            ("ctor", call(ctor, 0)),
+            ("set", set),
+            ("second", call(h.wrap, 2)),
+            ("unique", call(call(h.append, 0), 0)),
+            ("more", more),
+            ("wrap", h.wrap),
         ] {
             let Ok(f) = ix.func(addr) else { continue };
             let bytes = ix.image.read(addr, f.size()).unwrap();
             let mut decoder = Decoder::with_ip(64, bytes, addr as u64, 0);
             let mut fmt = IntelFormatter::new();
             let mut ops = Vec::new();
-            while decoder.can_decode() && ops.len() < 52 {
+            while decoder.can_decode() && ops.len() < 85 {
                 let mut op = String::new();
                 fmt.format(&decoder.decode(), &mut op);
                 ops.push(op);
