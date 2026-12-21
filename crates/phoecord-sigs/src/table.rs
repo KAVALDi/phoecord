@@ -821,7 +821,10 @@ fn check_message_menu_image() {
     let gpui = crate::locate::gpui::gpui(&ix).unwrap();
     let calls = ix.func(addr).unwrap().calls();
     println!("menu-check gpui={:x} calls={calls:x?}", gpui.div_into_any);
-    for addr in [calls[calls.len() - 2], gpui.div_into_any] {
+    for mut addr in [calls[calls.len() - 3], gpui.div_into_any] {
+        if ix.func(addr).unwrap().size() <= 8 {
+            addr = ix.func(addr).unwrap().calls()[0];
+        }
         let f = ix.func(addr).unwrap();
         use iced_x86::{Decoder, Formatter, IntelFormatter};
         let mut fmt = IntelFormatter::new();
