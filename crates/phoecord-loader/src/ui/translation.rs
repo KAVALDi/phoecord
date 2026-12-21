@@ -57,6 +57,7 @@ pub fn lines(shown: &MessageTranslation, tr: &Localizer) -> Vec<String> {
     };
     match shown {
         MessageTranslation::Translating => vec![tr.t("phoenix-translate-translating")],
+        MessageTranslation::Translated { native: true, .. } => vec![tr.t("phoenix-translate-mark")],
         MessageTranslation::Translated {
             text,
             source_language,
@@ -81,7 +82,7 @@ mod tests {
 
     fn translated(text: &str) -> MessageTranslation {
         MessageTranslation::Translated {
-            replaceable: false,
+            native: false,
             text: text.into(),
             source_language: "German".into(),
         }

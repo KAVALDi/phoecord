@@ -297,6 +297,8 @@ pub struct RowPlan {
     pub indent: f32,
     /// Shown over the row's top right while it is hovered.
     pub pinned: Option<Node>,
+    /// Added to the native hover strip only.
+    pub quick: Option<Node>,
     /// Something below is shown only while the row is hovered: the row is the hover group.
     pub reveals: bool,
     /// A deleted message shown (not folded): its media get MessageLogger's red, in both
@@ -312,6 +314,7 @@ impl RowPlan {
             && self.translation.is_none()
             && self.below.is_empty()
             && self.pinned.is_none()
+            && self.quick.is_none()
     }
 }
 
@@ -435,18 +438,28 @@ pub fn plan(row: &Row<'_>, s: &RowSettings, state: &RowState, ctx: &mut Ctx<'_>)
             }
             .into(),
         };
-        out.pinned = Some(
-            Node::row(4.0, vec![icon, Node::text(ctx.t(label), tone, Size::Small)])
-                .surface(Surface::Button(tone))
+        const HINT: &str = "pc-translate-hint";
+        let hint = Node::row(
+            0.0,
+            vec![Node::text(ctx.t(label), Tone::Rgb(0xffffff), Size::Small)],
+        )
+        .surface(Surface::ActionHint)
+        .hover(Hover::Reveal {
+            group: HINT,
+            until: 0.0,
+        });
+        out.quick = Some(
+            Node::row(0.0, vec![icon, hint])
+                .surface(if row.translation.is_some() {
+                    Surface::IconSwitch(tone)
+                } else {
+                    Surface::IconButton
+                })
                 .press(press)
-                .hover(Hover::Reveal {
-                    group: ROW_GROUP,
-                    until: 0.0,
-                }),
+                .hover(Hover::Group(HINT)),
         );
     }
-    // P.101, as Vencord's trash button on a deleted message: shown while the row is hovered,
-    // beside "Translate" when that is there.
+    // MessageLogger owns the separate pinned remove button.
     if let (true, true, true, Some(channel)) = (
         row.mark.is_some_and(|m| m.deleted),
         !out.hide,
@@ -466,10 +479,7 @@ pub fn plan(row: &Row<'_>, s: &RowSettings, state: &RowState, ctx: &mut Ctx<'_>)
                 group: ROW_GROUP,
                 until: 0.0,
             });
-        out.pinned = Some(match out.pinned.take() {
-            Some(translate) => Node::row(6.0, vec![button, translate]),
-            None => button,
-        });
+        out.pinned = Some(button);
     }
     out
 }
@@ -760,6 +770,9 @@ fn translated(id: u64, shown: &MessageTranslation, ctx: &mut Ctx<'_>) -> Node {
                 .surface(Surface::Quote(Tone::Accent))
                 .fill();
             ctx.enter(quote, Key::new("tr", id, 0))
+        }
+        MessageTranslation::Translated { native: true, .. } => {
+            Node::text(ctx.t("phoenix-translate-mark"), Tone::Muted, Size::Caption)
         }
         MessageTranslation::Translated {
             text,
@@ -1406,7 +1419,7 @@ mod tests {
     fn a_translation_enters_under_the_message_with_dismiss() {
         let mut f = Fixture::new(true);
         let shown = MessageTranslation::Translated {
-            replaceable: false,
+            native: false,
             text: "Hello".into(),
             source_language: "French".into(),
         };
@@ -1492,7 +1505,7 @@ mod tests {
         r.channel = Some(9);
         let plan = f.plan(&r, &s, &RowState::default());
         let pinned = plan.pinned.unwrap();
-        assert_eq!(pinned.texts(), ["Remove", "Translate"]);
+        assert_eq!(pinned.texts(), ["Remove"]);
         let key = pinned.presses()[0].key;
         assert_eq!(
             f.actions.get(key),
@@ -1508,7 +1521,8 @@ mod tests {
             ..row(Some(&live), None)
         };
         let plan = f.plan(&r, &s, &RowState::default());
-        assert_eq!(plan.pinned.unwrap().texts(), ["Translate"]);
+        assert!(plan.pinned.is_none());
+        assert_eq!(plan.quick.unwrap().texts(), ["Translate"]);
         f.clickable = false;
         let r = Row {
             channel: Some(9),
@@ -1522,17 +1536,14 @@ mod tests {
         let mut f = Fixture::new(false);
         let mut r = row(None, None);
         let s = RowSettings::default();
-        assert!(f.plan(&r, &s, &RowState::default()).pinned.is_none());
+        assert!(f.plan(&r, &s, &RowState::default()).quick.is_none());
         r.channel = Some(9);
         let plan = f.plan(&r, &s, &RowState::default());
-        let button = plan.pinned.unwrap();
+        let button = plan.quick.unwrap();
         assert_eq!(button.texts(), ["Translate"]);
         assert_eq!(
             button.boxed().unwrap().hover,
-            Hover::Reveal {
-                group: ROW_GROUP,
-                until: 0.0
-            }
+            Hover::Group("pc-translate-hint")
         );
         let key = button.presses()[0].key;
         assert_eq!(
@@ -1543,12 +1554,12 @@ mod tests {
             })
         );
         let shown = MessageTranslation::Translated {
-            replaceable: true,
+            native: true,
             text: "Hello".into(),
             source_language: "French".into(),
         };
         r.translation = Some(&shown);
-        let button = f.plan(&r, &s, &RowState::default()).pinned.unwrap();
+        let button = f.plan(&r, &s, &RowState::default()).quick.unwrap();
         assert_eq!(button.texts(), ["Original"]);
         assert_eq!(
             f.actions.get(button.presses()[0].key),
@@ -1559,9 +1570,10 @@ mod tests {
             ..RowSettings::default()
         };
         let plan = f.plan(&r, &off, &RowState::default());
-        assert!(plan.pinned.is_none() && plan.translation.is_some());
+        assert!(plan.quick.is_none() && plan.pinned.is_none());
+        assert_eq!(plan.translation.unwrap().texts(), ["translated"]);
         f.clickable = false;
-        assert!(f.plan(&r, &s, &RowState::default()).pinned.is_none());
+        assert!(f.plan(&r, &s, &RowState::default()).quick.is_none());
     }
 
     #[test]

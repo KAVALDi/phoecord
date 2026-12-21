@@ -106,7 +106,8 @@ pub enum MessageTranslation {
     /// Asked for, not answered yet.
     Translating,
     Translated {
-        replaceable: bool,
+        /// Phoenix received a local content update. The row supplies only the caption.
+        native: bool,
         text: String,
         /// The language's English name, or its code when the table has none.
         source_language: String,
@@ -138,7 +139,7 @@ struct Pending {
 
 #[derive(Clone)]
 struct CachedText {
-    replaceable: bool,
+    authored: bool,
     text: String,
     from_embed: bool,
 }
@@ -156,6 +157,24 @@ struct Messages {
     /// `<@id>` mention in the translated text.
     users: Bounded<u64, String>,
     names: Bounded<u64, String>,
+}
+
+impl Messages {
+    fn store(&mut self, message: u64, about: Option<String>, shown: MessageTranslation) -> bool {
+        // Keep undo text for every native substitution, even if the history cache rolls over.
+        if self.entries.len() >= MESSAGES && self.entries.get(&message).is_none() {
+            let expendable = self.entries.iter().find_map(|(&id, e)| {
+                (!matches!(e.shown, MessageTranslation::Translated { native: true, .. }))
+                    .then_some(id)
+            });
+            let Some(old) = expendable else {
+                return false;
+            };
+            self.entries.remove(&old);
+        }
+        self.entries.insert(message, Entry { about, shown });
+        true
+    }
 }
 
 /// The translations by message id: the model a UI reads.
@@ -218,6 +237,15 @@ impl Translations {
             let content = message_content(message);
             let changed = {
                 let mut messages = self.lock();
+                let stale = messages.entries.get(&id).is_some_and(|e| {
+                    matches!(e.shown, MessageTranslation::Translated { native: true, .. })
+                        && content
+                            .as_ref()
+                            .is_some_and(|c| e.about.as_ref() != Some(&c.text))
+                });
+                if stale {
+                    messages.entries.remove(&id);
+                }
                 if let Some(text) = content {
                     messages.contents.insert(id, text);
                 }
@@ -239,7 +267,7 @@ impl Translations {
                     remember_user(&mut messages.users, author);
                 }
                 if messages.channels.get(&id) == Some(&channel) {
-                    false
+                    stale
                 } else {
                     messages.channels.insert(id, channel);
                     true
@@ -415,7 +443,11 @@ impl Translations {
 
     fn set(&self, message: u64, about: Option<&str>, shown: MessageTranslation) {
         let about = about.map(str::to_string);
-        self.lock().entries.insert(message, Entry { about, shown });
+        let mut messages = self.lock();
+        if !messages.store(message, about, shown) {
+            return;
+        }
+        drop(messages);
         self.bump();
     }
 
@@ -440,8 +472,7 @@ impl Translations {
                     source_language: p.source_language,
                 };
                 let about = Some(p.sent);
-                messages.entries.insert(id, Entry { about, shown });
-                true
+                messages.store(id, about, shown)
             } else {
                 false
             }
@@ -459,21 +490,6 @@ impl Translations {
         };
         let now = message_content(message);
         let mut messages = self.lock();
-        // Discord often adds a link preview after the original text arrived.
-        // Retain that text, but keep the native body visible from now on.
-        if message.get("content").is_none() && has_media(message) {
-            if let Some(cached) = messages.contents.get_mut(&id) {
-                cached.replaceable = false;
-            }
-            if let Some(Entry {
-                shown: MessageTranslation::Translated { replaceable, .. },
-                ..
-            }) = messages.entries.get_mut(&id)
-                && std::mem::take(replaceable)
-            {
-                self.bump();
-            }
-        }
         if message.get("content").is_none()
             && (message.get("embeds").is_none()
                 || !messages.contents.get(&id).is_some_and(|c| c.from_embed))
@@ -669,20 +685,6 @@ fn auto_on(host: &dyn Host) -> bool {
         .unwrap_or(false)
 }
 
-fn has_media(m: &Val) -> bool {
-    [
-        "embeds",
-        "attachments",
-        "message_snapshots",
-        "sticker_items",
-        "components",
-    ]
-    .iter()
-    .any(|k| m.get(k).is_some_and(|v| !v.as_list().is_empty()))
-        || m.get("poll").is_some()
-        || m.get("referenced_message").is_some()
-}
-
 /// Prefer authored text, then a forwarded message. For embed-only messages
 /// select readable fields explicitly. Do not send preview URLs, authors,
 /// attachment metadata or the rest of the message object to the provider.
@@ -701,7 +703,10 @@ fn message_content(m: &Val) -> Option<CachedText> {
         return Some(CachedText {
             text: text.to_owned(),
             from_embed: false,
-            replaceable: m.str_at(&["content"]) == Some(text) && !has_media(m),
+            authored: m.str_at(&["content"]) == Some(text)
+                && m.get("type")
+                    .and_then(Val::as_i64)
+                    .is_none_or(|kind| matches!(kind, 0 | 19)),
         });
     }
     let mut text = String::new();
@@ -736,7 +741,7 @@ fn message_content(m: &Val) -> Option<CachedText> {
     (!text.is_empty()).then_some(CachedText {
         text,
         from_embed: true,
-        replaceable: false,
+        authored: false,
     })
 }
 
@@ -774,6 +779,50 @@ fn remember_name(names: &mut Bounded<u64, String>, item: &Val) {
     if let (Some(id), Some(name)) = (item.id_at(&["id"]), item.str_at(&["name"])) {
         names.insert(id, name.to_owned());
     }
+}
+
+/// Only the local client receives this partial update. Never submit an edit
+/// request, change the edited timestamp, or replace attachments and reactions.
+fn local_content(host: &mut dyn Host, channel: u64, id: u64, content: String) {
+    let mut d = Val::Map(Vec::new());
+    d.set("id", Val::Str(id.to_string()));
+    d.set("channel_id", Val::Str(channel.to_string()));
+    if let Some(guild) = host.channel_guild(channel) {
+        d.set("guild_id", Val::Str(guild.to_string()));
+    }
+    d.set("content", Val::Str(content));
+    let mut frame = Val::Map(Vec::new());
+    frame.set("op", Val::Int(0));
+    frame.set("t", Val::Str("MESSAGE_UPDATE".into()));
+    frame.set("d", d);
+    host.emit_dispatch(frame);
+}
+
+/// Restore the original Discord syntax once, in order. Never turn provider
+/// output into a new mention, hyperlink or command. Lost markers use the card.
+fn restore_markdown(text: &str, prefix: &str, originals: &[String]) -> Option<String> {
+    fn plain(part: &str) -> bool {
+        !part.contains(['<', '>', '`', '*', '[', ']', '|', '\\', '\n', '\r'])
+            && !part.contains("://")
+            && !part.contains("@everyone")
+            && !part.contains("@here")
+    }
+    let mut rest = text;
+    let mut out = String::new();
+    for (index, token) in originals.iter().enumerate() {
+        let (part, tail) = rest.split_once(&format!("{prefix}{index}__"))?;
+        if part.contains(prefix) || !plain(part) {
+            return None;
+        }
+        out.push_str(part);
+        out.push_str(token);
+        rest = tail;
+    }
+    if rest.contains(prefix) || !plain(rest) {
+        return None;
+    }
+    out.push_str(rest);
+    (!out.trim().is_empty() && out.chars().count() <= 4000).then_some(out)
 }
 
 /// Plain GPUI text has no Discord Markdown parser. Keep link destinations
@@ -953,7 +1002,7 @@ impl Translate {
                 let Some(channel) = channel else {
                     return host.t("translate-bad-message", &[]);
                 };
-                match self.translate_message(host, channel, id, &from, &to) {
+                match self.translate_message(host, channel, id, &from, &to, false) {
                     Some(result) => result,
                     None => return host.t("translate-no-text", &[]),
                 }
@@ -972,21 +1021,38 @@ impl Translate {
         id: u64,
         from: &str,
         to: &str,
+        local: bool,
     ) -> Option<Result<Translation, String>> {
         let channel = if channel != 0 {
             channel
         } else {
             self.translations.channel_of(id).unwrap_or(0)
         };
-        self.translations
-            .set(id, None, MessageTranslation::Translating);
-        let cached = self
-            .translations
-            .lock()
-            .contents
-            .get(&id)
-            .map(|c| (c.text.clone(), c.replaceable));
-        let (raw, replaceable) = match cached {
+        // Reserve the entry atomically before doing any provider work.
+        let cached = {
+            let mut messages = self.translations.lock();
+            if messages
+                .channels
+                .get(&id)
+                .is_some_and(|known| *known != channel)
+                || matches!(
+                    messages.entries.get(&id).map(|e| &e.shown),
+                    Some(
+                        MessageTranslation::Translated { native: true, .. }
+                            | MessageTranslation::Translating
+                    )
+                )
+                || !messages.store(id, None, MessageTranslation::Translating)
+            {
+                return None;
+            }
+            messages
+                .contents
+                .get(&id)
+                .map(|c| (c.text.clone(), c.authored))
+        };
+        self.translations.bump();
+        let (raw, authored) = match cached {
             Some(pair) => pair,
             None => {
                 let page = host.rest(
@@ -1012,16 +1078,24 @@ impl Translate {
                     self.translations.set(id, None, failed);
                     return None;
                 };
-                let raw = (text.text.clone(), text.replaceable);
-                self.translations.lock().contents.insert(id, text);
+                let raw = (text.text.clone(), text.authored);
+                let mut messages = self.translations.lock();
+                if !matches!(
+                    messages.entries.get(&id).map(|e| &e.shown),
+                    Some(MessageTranslation::Translating)
+                ) {
+                    return None;
+                }
+                messages.contents.insert(id, text);
                 raw
             }
         };
         // The provider needs the words, not Discord IDs, resolved names or link targets.
         let mut protected = Vec::new();
+        let mut originals = Vec::new();
         static MARKUP: OnceLock<regex::Regex> = OnceLock::new();
         let markup = MARKUP.get_or_init(|| {
-            regex::Regex::new(r"(?is)\|\|.*?(?:\|\||$)|```.*?(?:```|$)|`[^`\n]*`|<(?:@(?:!|&)?|#|a?:[a-z0-9_]+:)[0-9]+>|https?://[^\s<>|\x60]+")
+            regex::Regex::new(r"(?ims)\|\|.*?(?:\|\||\z)|```.*?(?:```|\z)|`[^`\n]*`|<(?:@(?:!|&)?|#|a?:[a-z0-9_]+:)[0-9]+>|<https?://[^\s<>]+>|https?://[^\s<>|\x60*]+|(?:\r?\n)+[ \t]*|^[ \t]*(?:>{1,3}|[-+*]|[0-9]+\.|#{1,3}|-#)[ \t]+|\\.|[*_~]+|\[|\]\(|@(?:everyone|here)")
                 .expect("static message markup")
         });
         let mut prefix = "__PC".to_owned();
@@ -1037,10 +1111,15 @@ impl Translate {
             } else {
                 m[0].to_owned()
             };
+            originals.push(m[0].to_owned());
             protected.push((key.clone(), local));
             key
         });
+        let mut rendered = None;
         let result = google(host, &text, from, to).map(|mut tr| {
+            if local && authored && channel != 0 {
+                rendered = restore_markdown(&tr.text, &prefix, &originals);
+            }
             // Restore in a single pass so a URL or name containing another key
             // cannot be rewritten by a subsequent substitution.
             if !protected.is_empty() {
@@ -1058,9 +1137,10 @@ impl Translate {
             }
             tr
         });
+        let native = rendered.is_some();
         let shown = match &result {
             Ok(tr) => MessageTranslation::Translated {
-                replaceable,
+                native,
                 text: tr.text.clone(),
                 source_language: tr.source_language.clone(),
             },
@@ -1068,7 +1148,45 @@ impl Translate {
                 error: error.clone(),
             },
         };
-        self.translations.set(id, Some(&raw), shown);
+        // A server edit while the provider was working invalidates the response.
+        {
+            let mut messages = self.translations.lock();
+            if !matches!(
+                messages.entries.get(&id).map(|e| &e.shown),
+                Some(MessageTranslation::Translating)
+            ) || messages.contents.get(&id).is_none_or(|c| c.text != raw)
+                || messages
+                    .channels
+                    .get(&id)
+                    .is_some_and(|known| *known != channel)
+            {
+                if matches!(
+                    messages.entries.get(&id).map(|e| &e.shown),
+                    Some(MessageTranslation::Translating)
+                ) {
+                    messages.entries.remove(&id);
+                    drop(messages);
+                    self.translations.bump();
+                }
+                host.log("translate: stale result skipped");
+                return None;
+            }
+            messages.channels.insert(id, channel);
+            messages.entries.insert(
+                id,
+                Entry {
+                    about: Some(raw),
+                    shown,
+                },
+            );
+        }
+        self.translations.bump();
+        if let Some(content) = rendered {
+            local_content(host, channel, id, content);
+            host.log("translate: native update queued");
+        } else if local {
+            host.log("translate: card fallback");
+        }
         Some(result)
     }
 
@@ -1086,13 +1204,18 @@ impl Translate {
                 .is_some_and(|known| known != channel)
             || matches!(
                 self.translations.get(id),
-                Some(MessageTranslation::Translating)
+                Some(MessageTranslation::Translating | MessageTranslation::Translated { .. })
             )
         {
             return;
         }
         host.log("translate: message action accepted");
-        let result = self.translate_message(host, channel, id, &from, &to);
+        let local = self.translations.in_rows()
+            && host
+                .setting("replaceText")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+        let result = self.translate_message(host, channel, id, &from, &to, local);
         host.log(match &result {
             Some(Ok(_)) => "translate: translation ready",
             Some(Err(_)) => "translate: provider failed",
@@ -1207,12 +1330,30 @@ impl Plugin for Translate {
             Event::Ui(UiEvent::MenuAction {
                 entry: MENU_DISMISS,
                 message_id,
-                ..
+                channel_id,
             }) => {
-                if self.translations.offers(MENU_DISMISS, message_id) {
-                    self.translations.dismiss(message_id);
-                    host.log("translate: translation dismissed");
+                let previous = {
+                    let mut messages = self.translations.lock();
+                    if messages.channels.get(&message_id) != Some(&channel_id)
+                        || !matches!(
+                            messages.entries.get(&message_id).map(|e| &e.shown),
+                            Some(MessageTranslation::Translated { .. })
+                        )
+                    {
+                        return Verdict::Pass;
+                    }
+                    messages.entries.remove(&message_id)
+                };
+                if let Some(Entry {
+                    about: Some(original),
+                    shown: MessageTranslation::Translated { native: true, .. },
+                }) = previous
+                {
+                    local_content(host, channel_id, message_id, original);
+                    host.log("translate: native restore queued");
                 }
+                self.translations.bump();
+                host.log("translate: translation dismissed");
             }
             Event::Ui(UiEvent::ChannelMenuAction {
                 entry: MENU_AUTO_TRANSLATE,
@@ -1591,7 +1732,7 @@ mod tests {
 
     fn translated(text: &str, language: &str) -> Option<MessageTranslation> {
         Some(MessageTranslation::Translated {
-            replaceable: true,
+            native: false,
             text: text.into(),
             source_language: language.into(),
         })
@@ -1964,7 +2105,7 @@ mod tests {
         assert!(!model.offers(MENU_DISMISS, 5));
         click(&p, &mut h, 5);
         assert!(
-            matches!(model.get(5), Some(MessageTranslation::Translated {replaceable:false, text, ..}) if text=="Hello")
+            matches!(model.get(5), Some(MessageTranslation::Translated {native:true, text, ..}) if text=="Hello")
         );
         assert!(!model.offers(MENU_TRANSLATE, 5));
         assert!(model.offers(MENU_DISMISS, 5));
@@ -1983,7 +2124,15 @@ mod tests {
         assert_eq!(model.get(5), None);
         assert!(model.offers(MENU_TRANSLATE, 5));
         assert_eq!(model.content_of(5).as_deref(), Some("Bonjour"));
-        assert!(h.rest_calls.is_empty() && h.dispatched.is_empty());
+        assert!(h.rest_calls.is_empty());
+        assert_eq!(h.dispatched.len(), 2);
+        for (frame, text) in h.dispatched.iter().zip(["Hello", "Bonjour"]) {
+            assert_eq!(frame.str_at(&["t"]), Some("MESSAGE_UPDATE"));
+            assert_eq!(frame.str_at(&["d", "content"]), Some(text));
+            assert_eq!(frame.id_at(&["d", "id"]), Some(5));
+            assert_eq!(frame.id_at(&["d", "channel_id"]), Some(8));
+            assert!(frame.get("d").unwrap().get("embeds").is_none());
+        }
         assert_eq!(h.fetch_calls.len(), 1);
         assert!(!h.logs.join(" ").contains("Bonjour"));
         model.put(5, MessageTranslation::Translating);
@@ -2075,27 +2224,93 @@ mod tests {
         );
         click(&p, &mut h, 5);
         assert_eq!(
-            model.get(5),
-            translated(
-                "Hello @member #general https://example.org/private",
-                "French"
-            )
+            h.dispatched[0].str_at(&["d", "content"]),
+            Some("Hello <@123> <#456> https://example.org/private")
         );
+        assert!(matches!(
+            model.get(5),
+            Some(MessageTranslation::Translated { native: true, .. })
+        ));
         assert_eq!(h.fetch_calls.len(), 1);
     }
 
     #[test]
-    fn a_late_preview_preserves_the_translation_and_disables_replacement() {
+    fn markdown_rejects_lost_reordered_or_injected_tokens() {
+        let tokens = ["**".into(), "**".into(), "\n\n> ".into(), "<@123>".into()];
+        assert_eq!(
+            restore_markdown("__PC0__Hello__PC1____PC2____PC3__", "__PC", &tokens).as_deref(),
+            Some("**Hello**\n\n> <@123>")
+        );
+        assert!(restore_markdown("__PC1____PC0__", "__PC", &tokens[..2]).is_none());
+        assert!(restore_markdown("hello <@123>", "__PC", &[]).is_none());
+        assert!(restore_markdown("https://example.org", "__PC", &[]).is_none());
+    }
+
+    #[test]
+    fn markdown_and_interactive_tokens_round_trip_through_the_local_update() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        let mut h=Rec::default().answer_fetch("GET",&url("auto","en","__PC0__Bonjour__PC1____PC2____PC3____PC4__%20__PC5__%20__PC6__"),200,
+            r#"{"translation":"__PC0__Hello__PC1____PC2____PC3____PC4__ __PC5__ __PC6__","sourceLanguage":"fr"}"#);
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"5","channel_id":"8","content":"**Bonjour**\n\n> <@&1> <:ok:2> `x`","attachments":[{"id":"7"}]}"#,
+        );
+        click(&p, &mut h, 5);
+        assert_eq!(
+            h.dispatched[0].str_at(&["d", "content"]),
+            Some("**Hello**\n\n> <@&1> <:ok:2> `x`")
+        );
+        p.on_event(
+            &mut h,
+            Event::Ui(UiEvent::MenuAction {
+                entry: MENU_DISMISS,
+                channel_id: 9,
+                message_id: 5,
+            }),
+        );
+        assert_eq!(h.dispatched.len(), 1);
+        assert!(model.offers(MENU_DISMISS, 5));
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_UPDATE",
+            r#"{"id":"5","channel_id":"8","content":"real edit"}"#,
+        );
+        p.on_event(
+            &mut h,
+            Event::Ui(UiEvent::MenuAction {
+                entry: MENU_DISMISS,
+                channel_id: 8,
+                message_id: 5,
+            }),
+        );
+        assert_eq!(h.dispatched.len(), 1);
+        assert_eq!(model.content_of(5).as_deref(), Some("real edit"));
+    }
+
+    #[test]
+    fn card_setting_does_not_dispatch_content() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        let mut h = bonjour();
+        h.settings.insert("replaceText".into(), Val::Bool(false));
+        click(&p, &mut h, 5);
+        assert!(h.dispatched.is_empty());
+        assert_eq!(model.get(5), translated("Hello", "French"));
+    }
+
+    #[test]
+    fn a_late_preview_preserves_the_translation() {
         let model = Translations::default();
         model.seen(&j(r#"{"id":"10","channel_id":"9","content":"Hello"}"#));
         model.set(10, Some("Hello"), translated("Ciao", "English").unwrap());
         model.updated(&j(r#"{"id":"10","embeds":[{"title":"preview"}]}"#));
         assert!(matches!(
             model.get(10),
-            Some(MessageTranslation::Translated {
-                replaceable: false,
-                ..
-            })
+            Some(MessageTranslation::Translated { native: false, .. })
         ));
         assert_eq!(model.content_of(10).as_deref(), Some("Hello"));
     }
@@ -2117,7 +2332,10 @@ mod tests {
             r#"{"id":"5","channel_id":"8","content":"Bonjour ||secret|| `x**y`"}"#,
         );
         click(&p, &mut h, 5);
-        assert_eq!(model.get(5), translated("Hello ▰▰▰ `x**y`", "French"));
+        assert_eq!(
+            h.dispatched[0].str_at(&["d", "content"]),
+            Some("Hello ||secret|| `x**y`")
+        );
         assert_eq!(
             row_text("**See** [here](https://a.org/x) `**ok**`"),
             "See here (https://a.org/x) `**ok**`"

@@ -3234,7 +3234,7 @@ mod tests {
         model.put(
             id,
             MessageTranslation::Translated {
-                replaceable: false,
+                native: false,
                 text: "ok".into(),
                 source_language: "en".into(),
             },

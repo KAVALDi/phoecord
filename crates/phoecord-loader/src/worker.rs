@@ -5255,7 +5255,32 @@ pub fn row_ui_surface(
                 });
             },
             |message| {
-                phoecord_plugins::translate::shared_translations().dismiss(message);
+                let model = phoecord_plugins::translate::shared_translations();
+                if matches!(
+                    model.get(message),
+                    Some(
+                        phoecord_plugins::translate::MessageTranslation::Translated {
+                            native: true,
+                            ..
+                        }
+                    )
+                ) {
+                    if let Some(channel) = model.channel_of(message) {
+                        std::thread::spawn(move || {
+                            use crate::hooks::menu_sink::MenuSink as _;
+                            LazyMenu.click(
+                                "translate",
+                                phoecord_plugins::translate::MENU_DISMISS,
+                                phoecord_transport::menu::MenuClick::Message {
+                                    channel_id: channel,
+                                    message_id: message,
+                                },
+                            );
+                        });
+                    }
+                    return;
+                }
+                model.dismiss(message);
                 crate::hooks::translations::dismiss_remote(message);
             },
         )
@@ -5547,8 +5572,7 @@ fn header_frames_wanted(config: &phoecord_transport::config::Config) -> bool {
         && (config.is_enabled("irc_colors")
             || config.is_enabled("user_messages_pronouns")
             || marks.0
-            || marks.1
-            || row_settings(config).replace_text)
+            || marks.1)
         && !crate::hooks::skip::skipped("header_nodes")
 }
 
@@ -5650,11 +5674,7 @@ fn header_nodes_hook(
         irc_colors: config.is_enabled("irc_colors"),
     };
     let pronouns = config.is_enabled("user_messages_pronouns");
-    if (!plugins.voice
-        && !plugins.latency
-        && !plugins.irc_colors
-        && !pronouns
-        && !row_settings(config).replace_text)
+    if (!plugins.voice && !plugins.latency && !plugins.irc_colors && !pronouns)
         || crate::hooks::skip::skipped("header_nodes")
     {
         return false;

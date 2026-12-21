@@ -102,6 +102,15 @@ pub fn surface_style(surface: Surface, axis: Axis, gap: f32) -> Style {
             pointer: true,
             ..base
         },
+        Surface::ActionHint => Style {
+            inset: Some([Some(34.0), None, None, Some(0.0)]),
+            width: Some(Length::Px(108.0)),
+            justify: Some(Justify::Center),
+            padding: Some(Edges::xy(6.0, 4.0)),
+            background: Some(Hsla::rgb(FLOATING_FILL, 1.0)),
+            radius: Some(5.0),
+            ..base
+        },
         Surface::IconButton => Style {
             width: Some(Length::Px(ICON_BUTTON)),
             height: Some(Length::Px(ICON_BUTTON)),

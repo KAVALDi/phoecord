@@ -372,7 +372,7 @@ pub enum WireTranslationState {
     Translating,
     Translated {
         #[serde(default)]
-        replaceable: bool,
+        native: bool,
         text: String,
         source_language: String,
     },

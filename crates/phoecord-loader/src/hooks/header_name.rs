@@ -176,6 +176,159 @@ pub(crate) fn children(
     out
 }
 
+/// A member of the native message action strip recognized via ElementId.
+/// Only the frame-owned slot of its first button is changed. The original
+/// buttons retain their own ids, event listeners, order and tooltip state.
+pub fn action_strip(mem: &dyn Memory, image: Image, out: usize) -> Option<Found> {
+    let ids = crate::structural::current()?
+        .targets
+        .element_ids
+        .as_ref()
+        .ok()?;
+    find_strip(
+        mem,
+        image,
+        out,
+        ids.interactivity,
+        ids.layout.element_id,
+        ids.layout.names,
+    )
+}
+
+fn find_strip(
+    mem: &dyn Memory,
+    image: Image,
+    out: usize,
+    inter: usize,
+    id: usize,
+    names: [(u8, usize); 2],
+) -> Option<Found> {
+    if inter > 0x100 || id > 0x1000 {
+        return None;
+    }
+    let named = |node: Node, expected: &[&str]| {
+        // Direct Div or Arc<Div>. Never write into a shared handle.
+        let mut bases = [node.data, 0];
+        if let Some(p) = mem.word(node.data).filter(|&p| pointer(p)) {
+            bases[1] = p + 16;
+        }
+        bases.into_iter().any(|base| {
+            if !pointer(base) {
+                return false;
+            }
+            let Some(p) = mem.word(base + inter).filter(|&p| pointer(p)) else {
+                return false;
+            };
+            let mut field = [0u8; 40];
+            mem.read(p + id, &mut field)
+                && names.iter().any(|&(tag, at)| {
+                    field[0] == tag && at <= 16 && name_at(mem, &field, at, expected, 32)
+                })
+        })
+    };
+    let mut stack = vec![(element_at(mem, image, out)?, 0usize, false)];
+    let mut visited = std::collections::HashSet::new();
+    let mut result = None;
+    while let Some((node, depth, inside)) = stack.pop() {
+        if !visited.insert(node.data) {
+            continue;
+        }
+        if visited.len() > 96 || depth > 16 {
+            return None;
+        }
+        let inside = inside || named(node, &["hover-bar"]);
+        let mut bytes = vec![0; node.size.min(SCAN)];
+        if !mem.read(node.data, &mut bytes) {
+            continue;
+        }
+        let mut owned = Vec::new();
+        // Pre-screen headers in the local copy. No speculative pointer walks
+        // through model objects and no unbounded scans on the render thread.
+        for off in (0..bytes.len().saturating_sub(23)).step_by(8) {
+            let (a, b, len) = (
+                word_in(&bytes, off)?,
+                word_in(&bytes, off + 8)?,
+                word_in(&bytes, off + 16)?,
+            );
+            if image.contains(len)
+                && pointer(b)
+                && a != 0
+                && word_in(&bytes, off + 24) == Some(0)
+                && let Some(child) = element_at(mem, image, node.data + off)
+            {
+                owned.push((node.data + off, child));
+            }
+            if !(1..=48).contains(&len) {
+                continue;
+            }
+            for (cap, ptr) in [(a, b), (b, a)] {
+                if !pointer(ptr) || cap < len || cap > 4096 || ptr % 8 != 0 {
+                    continue;
+                }
+                let Some(list) = (0..len)
+                    .map(|i| {
+                        let slot = ptr + 32 * i;
+                        element_at(mem, image, slot).map(|child| (slot, child))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                owned.extend(list);
+            }
+        }
+        // Inline SmallVec elements and heap vectors both have 32-byte slots.
+        // Match an actual action name, never infer a toolbar from its length.
+        for (i, &(slot, child)) in owned.iter().enumerate() {
+            let more = named(child, &["hover-bar-more"]);
+            if more || (inside && named(child, &["hover-bar-reply"])) {
+                let mut first = i;
+                while first > 0 && owned[first - 1].0 + 32 == owned[first].0 {
+                    first -= 1;
+                }
+                let start = owned[first].0;
+                if result.is_some_and(|r: Found| r.slot != start) {
+                    return None;
+                }
+                result = Some(Found {
+                    slot: start,
+                    depth: depth + 1,
+                    parent_rva: node.vtable - image.base,
+                    offset: slot - start,
+                    at: 0,
+                });
+            }
+            stack.push((child, depth + 1, inside));
+        }
+    }
+    result
+}
+
+/// # Safety
+/// The slot is from action_strip on this frame, before layout. The GPUI
+/// child is fresh and consumed once, as in place().
+pub unsafe fn prepend_action(
+    builders: &Builders,
+    mem: &dyn Memory,
+    found: Found,
+    button: Child,
+) -> Result<bool, ElementError> {
+    // SAFETY: caller provides a verified owned AnyElement and fresh child.
+    unsafe {
+        wrap(
+            builders,
+            mem,
+            found,
+            &[button],
+            &[],
+            Style {
+                gap: None,
+                ..beside_style()
+            },
+        )
+    }
+}
+
 /// How a child was reached.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -717,6 +870,32 @@ mod tests {
             let of_body = pushed.iter().position(|c| *c == body).unwrap();
             let of_edits = pushed.iter().position(|c| c[0] == 0x7E).unwrap();
             assert_eq!(of_edits < of_body, above, "above: {above}, {pushed:x?}");
+        }
+    }
+    #[test]
+    fn strip_requires_an_owned_named_action_and_tracks_dynamic_siblings() {
+        let f = Fake::default();
+        f.vtable(DIV, 0x108);
+        let root = 0x20000;
+        f.element(root, 0x30000, DIV);
+        f.zeros(0x30000, 0x108);
+        let find = || find_strip(&f, IMAGE, root, 8, 968, [(2, 8), (5, 16)]);
+        assert!(find().is_none());
+        for count in [1, 3, 7] {
+            f.word(0x30040, 8);
+            f.word(0x30048, 0x40000);
+            f.word(0x30050, count);
+            for i in 0..count {
+                f.element(0x40000 + i * 32, 0x50000 + i * 512, DIV);
+                f.zeros(0x50000 + i * 512, 0x108);
+            }
+            f.word(0x50008 + (count - 1) * 512, 0x70000);
+            f.zeros(0x70000 + 968, 40);
+            f.put(0x70000 + 968, &[2]);
+            f.inline_string(0x70000 + 976, "hover-bar-more");
+            assert_eq!(find().unwrap().slot, 0x40000);
+            f.inline_string(0x70000 + 976, "other-more");
+            assert!(find().is_none());
         }
     }
 }

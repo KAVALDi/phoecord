@@ -5,7 +5,7 @@
 //! away; MessageLogger's earlier versions right under the message's content, its body in the row,
 //! or right above it with `editStyle = "above"` (else first under the row); what goes under the message (the translation, the other
 //! plugins' lines) in the message text's column ([`RowSettings::text_column`]), drawn with the
-//! UI kit ([`super::kit_draw`]); a "Translate" button over its top right while it is hovered.
+//! UI kit ([`super::kit_draw`]); an optional Translate action in its native hover strip.
 //!
 //! While something on the row is still moving, the hook asks the client for one more frame of
 //! that row ([`Frames::request`]). A click ([`RowClicks`]) reports a key from [`ROW_KEYS`] up; it
@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 /// The click keys of the message rows: [`crate::hooks::click::ROUTED_KEYS`] and up.
 pub const ROW_KEYS: usize = crate::hooks::click::ROUTED_KEYS;
 
-/// Where the "Translate" button sits over the row: at its bottom-right, on the message's last
+/// Where the remove-deleted button sits over the row: at its bottom-right, on the message's last
 /// line. Not from the top: a row's top can hold a date divider or the channel's opening header,
 /// and a button placed from there floated over them (seen live on 0.1.0.2208, 2026-12-03).
 pub const BUTTON_AT: Placement = Placement {
@@ -628,53 +628,6 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> RowUiHook<M, S> {
 }
 
 impl<M: Memory + Send + Sync + 'static, S: RowSource> RowUiHook<M, S> {
-    /// Called only on an owned body slot found in this render. Build every
-    /// text element before replacing anything. A failed line keeps the card.
-    fn replace_body(&self, slot: usize, text: &str, indent: f32) -> bool {
-        if !self.builders.layout || self.builders.styling.is_none() || text.trim().is_empty() {
-            return false;
-        }
-        let kit = KitDraw {
-            builders: &self.builders,
-            key_base: ROW_KEYS,
-        };
-        let lines = crate::ui::translation::wrapped(&phoecord_plugins::translate::row_text(text));
-        let caption = Node::text(
-            self.strings.t("phoenix-translate-mark"),
-            Tone::Muted,
-            Size::Caption,
-        );
-        let children: Option<Vec<_>> = lines
-            .into_iter()
-            .map(|line| Node::text(line, Tone::Text, Size::Body))
-            .chain([caption])
-            .map(|node| {
-                // SAFETY: the builders are valid for this render (see new).
-                unsafe { kit.draw(&node) }
-            })
-            .collect();
-        let Some(children) = children else {
-            return false;
-        };
-        let replacement = Composed {
-            hide: true,
-            around: None,
-            tint: None,
-            cover: None,
-            group: None,
-            indent,
-            above: &[],
-            below: &children,
-            pinned: None,
-        };
-        // SAFETY: find_slot_in_row verified an owned slot in this render.
-        // compose consumes each child once and validates the slot before writing.
-        matches!(
-            unsafe { self.builders.compose(&self.memory, slot, &replacement) },
-            Ok(true)
-        )
-    }
-
     /// Puts the marks and "• pronouns" after the author's name in `id`'s header, in the element
     /// at `out`, and gives the name IrcColors' colour; whether the pronouns went in.
     fn place_header(&self, id: u64, out: usize) -> bool {
@@ -1198,8 +1151,11 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
         // body (which the closures lay out later) they grew it over the header instead (live on
         // 2.0.101321, 2026-12-13).
         let edits = plan.edits.take();
-        let translation_for_row = translation;
-        let mut translation = plan.translation.take();
+        let native = matches!(
+            translation,
+            Some(MessageTranslation::Translated { native: true, .. })
+        );
+        let translation = plan.translation.take();
         let has_result = ready && translation.is_some();
         // A deleted message's pictures are under the row's cover ([`Composed::cover`], pushed
         // into PhoeCord's own root below): none is wrapped where the client keeps it. A picture
@@ -1249,32 +1205,30 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
             builders: &self.builders,
             key_base: ROW_KEYS,
         };
-        // Replace only the frame-owned body. The client still owns the original message
-        // and rebuilds the body from it as soon as the translation is dismissed.
-        let replaced = if has_result
-            && self.settings.replace_text
-            && header_nodes::on()
-            && header_nodes::header_of(id) == Some(false)
-            && !plan.hide
-            && !plan.deleted
-            && edits.is_none()
-            && let Some(MessageTranslation::Translated {
-                replaceable: true,
-                text,
-                ..
-            }) = translation_for_row.as_ref()
-            && let (Some(&image), Some(layout)) = (IMAGE.get(), message_body::layout())
-            && let Some(body) =
-                message_body::find_slot_in_row(&self.memory, image, call.out, layout)
-        {
-            self.replace_body(body.slot, text, plan.indent)
-        } else {
-            false
-        };
-        if replaced {
-            translation = None;
-            static INLINE: AtomicBool = AtomicBool::new(false);
-            log_once(&INLINE, "translate: inline result placed");
+        if let Some(button) = plan.quick.take() {
+            static ADDED: AtomicBool = AtomicBool::new(false);
+            static MISSING: AtomicBool = AtomicBool::new(false);
+            static FAILED: AtomicBool = AtomicBool::new(false);
+            if let Some(&image) = IMAGE.get()
+                && let Some(found) = header_name::action_strip(&self.memory, image, call.out)
+            {
+                // SAFETY: the named slot belongs to this render. The button is fresh.
+                let placed = unsafe {
+                    kit.draw(&button).is_some_and(|child| {
+                        matches!(
+                            header_name::prepend_action(&self.builders, &self.memory, found, child),
+                            Ok(true)
+                        )
+                    })
+                };
+                if placed {
+                    log_once(&ADDED, "translate: toolbar action inserted");
+                } else {
+                    log_once(&FAILED, "translate: toolbar insertion refused");
+                }
+            } else {
+                log_once(&MISSING, "translate: toolbar anchor unavailable");
+            }
         }
         // Under the message's content (or above its body), else first under the row (in the
         // text's column, as the lines below are): never above the row. When `plan.hide` hides the
@@ -1309,16 +1263,10 @@ impl<M: Memory + Send + Sync + 'static, S: RowSource> ViewHook for RowUiHook<M, 
         };
         // SAFETY: as above. A refusal leaves the row as the client drew it.
         let composed = unsafe { self.builders.compose(&self.memory, call.out, &composed) };
-        if has_result && !replaced {
-            if self.settings.replace_text {
-                static HEADER: AtomicBool = AtomicBool::new(false);
-                static UNKNOWN: AtomicBool = AtomicBool::new(false);
-                static OTHER: AtomicBool = AtomicBool::new(false);
-                match header_nodes::header_of(id) {
-                    Some(true) => log_once(&HEADER, "translate: card preserves author header"),
-                    None => log_once(&UNKNOWN, "translate: card header unknown"),
-                    Some(false) => log_once(&OTHER, "translate: card preserves body"),
-                }
+        if has_result {
+            if native {
+                static MARK: AtomicBool = AtomicBool::new(false);
+                log_once(&MARK, "translate: native caption planned");
             }
             static PLACED: AtomicBool = AtomicBool::new(false);
             static FALLBACK: AtomicBool = AtomicBool::new(false);
@@ -1737,7 +1685,7 @@ mod tests {
     fn a_translated_row_gets_its_quote_and_a_dismiss_that_notifies_the_row() {
         let shared = Shared::new(false);
         let shown = MessageTranslation::Translated {
-            replaceable: false,
+            native: false,
             text: "Hello".into(),
             source_language: "French".into(),
         };
@@ -1745,14 +1693,7 @@ mod tests {
         assert_ne!(out, ORIGINAL);
         assert_eq!(
             written(&stand_in::take()),
-            [
-                "Hello",
-                "Translated from French",
-                "Copy",
-                "Dismiss",
-                "↶",
-                "Original"
-            ]
+            ["Hello", "Translated from French", "Copy", "Dismiss"]
         );
         let dismissed = Arc::new(Mutex::new(Vec::new()));
         let seen = dismissed.clone();
@@ -2299,7 +2240,7 @@ mod tests {
             clickable: true,
         };
         let shown = MessageTranslation::Translated {
-            replaceable: false,
+            native: false,
             text: "Hello".into(),
             source_language: "Portuguese".into(),
         };
@@ -2323,22 +2264,6 @@ mod tests {
         drop(inner);
 
         stand_in::take();
-        stand_in::take_raw();
-        let slot = root[0xe0 / 8..].as_mut_ptr() as usize;
-        assert!(!hook.replace_body(slot, " ", 72.0));
-        assert_eq!(root[0xe0 / 8..0xe0 / 8 + 4], body_words);
-        assert!(hook.replace_body(slot, "**Hello**", 72.0));
-        let inline = stand_in::take();
-        assert_eq!(written(&inline), ["Hello", "translated"]);
-        assert!(
-            !inline
-                .iter()
-                .any(|c| matches!(c,stand_in::Call::Push{child,..} if *child == body_words))
-        );
-        assert_ne!(root[0xe0 / 8..0xe0 / 8 + 4], body_words);
-        assert_eq!(out, original_out);
-        // The next render starts with the client's original body again.
-        root[0xe0 / 8..0xe0 / 8 + 4].copy_from_slice(&body_words);
         stand_in::take_raw();
         let edits = Some(Node::text("helo (edited)", Tone::Muted, Size::Body));
         let (left_edits, left_tr) =
