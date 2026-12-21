@@ -1,12 +1,12 @@
-name: Translate Native RC4 Build 2 Windows
+name: Translate Native RC5 Windows
 on:
   push:
     branches: [feat/translate-native]
-    paths: [.github/workflows/translate-rc4.yml]
+    paths: [.github/workflows/translate-rc5.yml]
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: translate-native-rc4-b2
+concurrency: translate-native-rc5
 jobs:
   package:
     if: github.repository == 'T3M4Z/phoecord'
@@ -14,8 +14,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.4-build.2
-      RELEASE_SOURCE: c47f4cf28146bb8852780eee9838c87de0c59764
+      TAG: translate-native-1.4.0-rc.5
+      RELEASE_SOURCE: 1b083637965232ececb0810df3194372cf1d955b
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
@@ -24,7 +24,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify branch revision against the RC4 tag
+      - name: Verify branch revision against the RC5 tag
         shell: bash
         run: |
           set -eu
@@ -44,6 +44,10 @@ jobs:
             '[1609459201.010] [pid 3] translate: native message menu clicked'
             '[1609459202.010] [pid 5] translate: native message menu clicked'
             '[1609459202.020] [pid 5] translate: native section prepared'
+            '[1609459202.020] [pid 3] translate: toolbar stale click'
+            '[1609459202.021] [pid 5] translate: toolbar slot first'
+            '[1609459202.021] [pid 5] translate: toolbar slot laid out'
+            '[1609459202.021] [pid 5] translate: toolbar listener attached'
             '[1609459202.021] [pid 5] translate: toolbar action inserted'
             '[1609459202.022] [pid 5] translate: row translate clicked'
             '[1609459202.023] [pid 5] translate: native caption planned'
@@ -56,7 +60,7 @@ jobs:
           ) | Set-Content $proxy
           $out = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog $proxy
           if ($out -notmatch '^[a-z_]+=[0-9]+$') { throw 'Unexpected report' }
-          foreach ($check in 'layout_missing=0','section_prepared=1','toolbar_inserted=1','caption_planned=1','update_queued=1','local_update_queued=0','quick_click=1','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
+          foreach ($check in 'layout_missing=0','section_prepared=1','toolbar_first=1','toolbar_slot=1','toolbar_listener=1','toolbar_stale=0','toolbar_inserted=1','caption_planned=1','update_queued=1','local_update_queued=0','quick_click=1','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
             if ($out -notcontains $check) { throw "Missing $check" }
           }
           $short = & ./scripts/package/translate-diagnostics.ps1 -Log $log -Tail 1
@@ -70,13 +74,14 @@ jobs:
           cargo test --locked -p phoecord-plugins --lib translate::tests
           cargo test --locked -p phoecord-transport --lib menu::tests
           cargo test --locked -p phoecord-loader --lib context_menu
+          cargo test --locked -p phoecord-loader --lib hooks::toolbar::tests -- --test-threads=1
           cargo test --locked -p phoecord-loader --lib row_ui
           cargo test --locked -p phoecord-loader --lib strip_requires_an_owned_named_action
           cargo test --locked -p phoecord-loader --lib pushes_sync_translations_channels_and_dismissals
       - name: Build Windows x64 and verify package
         shell: bash
         env:
-          PHOECORD_BUILD_ID: translate-rc4-b2-${{ env.RELEASE_SOURCE }}
+          PHOECORD_BUILD_ID: translate-rc5-${{ env.RELEASE_SOURCE }}
         run: |
           set -eu
           cargo build --release --locked -p phoecord-loader
@@ -151,7 +156,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          endpoint="repos/$GITHUB_REPOSITORY/releases/490894333"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/491162994"
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
