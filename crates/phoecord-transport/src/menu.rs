@@ -269,6 +269,108 @@ mod tests {
     }
 
     #[test]
+    fn translate_and_restore_are_client_only_even_with_message_logger() {
+        use phoecord_core::{FilePart, HostResponse};
+        use phoecord_plugins::{
+            message_logger::{Marks, MessageLogger},
+            translate::{MENU_DISMISS, MENU_TRANSLATE, Translate, Translations},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Provider(AtomicUsize, AtomicUsize);
+        impl crate::host::Network for Provider {
+            fn signed_in(&self) -> bool {
+                true
+            }
+            fn discord_locale(&self, _: Option<u64>) -> Option<String> {
+                Some("ru".into())
+            }
+            fn rest(
+                &self,
+                _: &str,
+                _: &str,
+                _: Option<&Val>,
+                _: Option<&str>,
+            ) -> Result<HostResponse, String> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                Err("unexpected Discord request".into())
+            }
+            fn rest_files(
+                &self,
+                m: &str,
+                r: &str,
+                v: Option<&Val>,
+                _: &[FilePart],
+                u: Option<&str>,
+            ) -> Result<HostResponse, String> {
+                self.rest(m, r, v, u)
+            }
+            fn fetch(
+                &self,
+                a: &[String],
+                m: &str,
+                url: &str,
+                b: Option<&Val>,
+                u: Option<&str>,
+            ) -> Result<HostResponse, String> {
+                self.fetch_with(a, m, url, &[], b, u)
+            }
+            fn fetch_with(
+                &self,
+                _: &[String],
+                method: &str,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: Option<&Val>,
+                _: Option<&str>,
+            ) -> Result<HostResponse, String> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(method, "GET");
+                assert!(headers.is_empty() && body.is_none());
+                assert!(url.contains("query.targetLanguage=ru&query.text=Hello"));
+                let mut reply = HostResponse::new(200);
+                reply.body = Some(Val::from_json(
+                    serde_json::json!({"translation":"Привет","sourceLanguage":"en"}),
+                ));
+                Ok(reply)
+            }
+        }
+        let net = Arc::new(Provider::default());
+        let marks = Arc::new(Marks::default());
+        let model = Arc::new(Translations::default());
+        marks.show_in_rows();
+        model.show_in_rows();
+        let chain = Chain::new(vec![
+            Box::new(MessageLogger::with_marks(marks.clone())),
+            Box::new(Translate::with_model(model.clone())),
+        ]);
+        let shared = Shared::with_network(
+            std::env::temp_dir().join(format!("phoecord-local-update-{}", std::process::id())),
+            net.clone(),
+        );
+        let engine = Engine::new(chain, shared, Config::default());
+        engine
+            .chain
+            .set_enabled(["translate".into(), "message_logger".into()]);
+        let input = Val::from_json(
+            serde_json::json!({"op":0,"t":"MESSAGE_CREATE","d":{"id":"5","channel_id":"8","content":"Hello","author":{"id":"3"},"type":0}}),
+        );
+        engine.on_dispatch(input);
+        for (entry, expected) in [(MENU_TRANSLATE, "Привет"), (MENU_DISMISS, "Hello")] {
+            let effect = engine.menu_action("translate", entry, msg(8, 5)).unwrap();
+            assert!(effect.frames.is_empty());
+            assert_eq!(effect.locals.len(), 1);
+            let update = &effect.locals[0];
+            assert_eq!(update.str_at(&["t"]), Some("MESSAGE_UPDATE"));
+            assert_eq!(update.str_at(&["d", "content"]), Some(expected));
+            assert_eq!(model.content_of(5).as_deref(), Some("Hello"));
+            assert!(marks.get(5).is_none());
+        }
+        assert_eq!(net.0.load(Ordering::Relaxed), 1);
+        assert_eq!(net.1.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn running_plugins_list_their_entries_in_chain_order() {
         let (e, _) = engine(&["a", "b"]);
         let items = e.menu_items();

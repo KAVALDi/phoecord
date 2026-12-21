@@ -759,9 +759,11 @@ fn wire_translation_state(
     match shown {
         MessageTranslation::Translating => ipc::WireTranslationState::Translating,
         MessageTranslation::Translated {
+            native,
             text,
             source_language,
         } => ipc::WireTranslationState::Translated {
+            native,
             text,
             source_language,
         },
@@ -1635,6 +1637,7 @@ mod tests {
             vec![(
                 10,
                 MessageTranslation::Translated {
+                    native: false,
                     text: "Olá".into(),
                     source_language: "English".into(),
                 },
@@ -1649,6 +1652,7 @@ mod tests {
                     entries: vec![ipc::WireTranslation {
                         id: 10,
                         state: ipc::WireTranslationState::Translated {
+                            native: false,
                             text: "Olá".into(),
                             source_language: "English".into(),
                         },
@@ -1670,6 +1674,7 @@ mod tests {
                 vec![(
                     10,
                     MessageTranslation::Translated {
+                        native: false,
                         text: "Olá".into(),
                         source_language: "English".into(),
                     },
