@@ -412,14 +412,14 @@ pub fn plan(row: &Row<'_>, s: &RowSettings, state: &RowState, ctx: &mut Ctx<'_>)
             (
                 "restore",
                 "phoenix-translate-original",
-                Tone::Success,
+                Tone::Muted,
                 RowAction::Dismiss(row.id),
             )
         } else {
             (
                 "translate",
                 "phoenix-translate-button",
-                Tone::Accent,
+                Tone::Muted,
                 RowAction::Translate {
                     message: row.id,
                     channel,
@@ -815,8 +815,12 @@ fn translated(id: u64, shown: &MessageTranslation, ctx: &mut Ctx<'_>) -> Node {
 /// The same GPUI content for the early native slot and the legacy row path.
 pub(crate) fn quick_button(press: Press, label: String, tone: Tone, translated: bool) -> Node {
     let icon = Node::Icon {
-        path: "icons/Language.svg",
-        size: 16.0,
+        path: if translated {
+            "icons/Undo.svg"
+        } else {
+            "icons/Language.svg"
+        },
+        size: 20.0,
         color: tone.rgb().unwrap_or_default(),
         text: if translated { "↶" } else { "文" }.into(),
     };
@@ -831,11 +835,7 @@ pub(crate) fn quick_button(press: Press, label: String, tone: Tone, translated: 
         until: 0.0,
     });
     Node::row(0.0, vec![icon, hint])
-        .surface(if translated {
-            Surface::IconSwitch(tone)
-        } else {
-            Surface::IconButton
-        })
+        .surface(Surface::IconButton)
         .press(press)
         .hover(Hover::Group(HINT))
 }
@@ -1544,6 +1544,14 @@ mod tests {
         let plan = f.plan(&r, &s, &RowState::default());
         let button = plan.quick.unwrap();
         assert_eq!(button.texts(), ["Translate"]);
+        assert_eq!(button.boxed().unwrap().surface, Surface::IconButton);
+        assert!(matches!(
+            button.boxed().unwrap().children.first(),
+            Some(Node::Icon {
+                path: "icons/Language.svg",
+                ..
+            })
+        ));
         assert_eq!(
             button.boxed().unwrap().hover,
             Hover::Group("pc-translate-hint")
@@ -1564,6 +1572,14 @@ mod tests {
         r.translation = Some(&shown);
         let button = f.plan(&r, &s, &RowState::default()).quick.unwrap();
         assert_eq!(button.texts(), ["Original"]);
+        assert_eq!(button.boxed().unwrap().surface, Surface::IconButton);
+        assert!(matches!(
+            button.boxed().unwrap().children.first(),
+            Some(Node::Icon {
+                path: "icons/Undo.svg",
+                ..
+            })
+        ));
         assert_eq!(
             f.actions.get(button.presses()[0].key),
             Some(&RowAction::Dismiss(ID))

@@ -201,7 +201,13 @@ unsafe extern "C-unwind" fn render(
             id: "pc-translate-action".into(),
             key: KEY_BASE,
         };
-        let tone = if restore { Tone::Success } else { Tone::Accent };
+        let color = super::mana_theme::action_icon().or_else(super::theme::live_text_default);
+        if color.is_some() {
+            event(4, "theme color");
+        } else {
+            event(5, "neutral color");
+        }
+        let tone = Tone::Rgb(color.unwrap_or(0x949ba4));
         let button = quick_button(
             press,
             client.labels[usize::from(restore)].clone(),

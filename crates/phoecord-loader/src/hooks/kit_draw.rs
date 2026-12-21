@@ -404,6 +404,10 @@ impl KitDraw<'_> {
                 }
                 let hover = match b.hover {
                     Hover::None => BlockHover::None,
+                    Hover::Group(name) if b.surface == Surface::IconButton => BlockHover::Lift {
+                        group: name,
+                        until: 0.82,
+                    },
                     Hover::Group(name) => BlockHover::Group(name),
                     Hover::Reveal { group, until } => BlockHover::Reveal { group, until },
                 };
