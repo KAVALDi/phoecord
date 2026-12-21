@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $id = (Get-Content -LiteralPath .\BUILD-ID.txt -Raw).Trim()
-    if ($id -cnotmatch '^translate-rc4-b2-[a-f0-9]{40}$') { throw 'Unexpected release' }
+    if ($id -cnotmatch '^translate-rc5-[a-f0-9]{40}$') { throw 'Unexpected release' }
     foreach ($file in 'phoecord.exe','loader/version.dll') {
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
         if ((Get-Content -LiteralPath .\COMPONENTS.sha256) -notcontains "$hash  $file") {

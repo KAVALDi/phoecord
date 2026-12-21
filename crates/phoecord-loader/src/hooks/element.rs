@@ -245,6 +245,12 @@ pub struct Click {
     pub key: usize,
 }
 
+/// A toolbar placeholder is an empty Div. Never append twice on another layout pass.
+#[cfg(all(native_hooks, feature = "dll"))]
+pub(super) fn empty_slot(mem: &dyn Memory, div: usize, layout: &ChildrenLayout) -> bool {
+    children_of(mem, div, layout, 0).is_ok_and(|list| list.len == 0)
+}
+
 /// A built [`Block`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Built {

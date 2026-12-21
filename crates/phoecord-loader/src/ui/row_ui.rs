@@ -427,37 +427,12 @@ pub fn plan(row: &Row<'_>, s: &RowSettings, state: &RowState, ctx: &mut Ctx<'_>)
             )
         };
         let press = ctx.press(key, row.id, action);
-        let icon = Node::Icon {
-            path: "icons/Language.svg",
-            size: 16.0,
-            color: tone.rgb().unwrap_or_default(),
-            text: if row.translation.is_some() {
-                "↶"
-            } else {
-                "文"
-            }
-            .into(),
-        };
-        const HINT: &str = "pc-translate-hint";
-        let hint = Node::row(
-            0.0,
-            vec![Node::text(ctx.t(label), Tone::Rgb(0xffffff), Size::Small)],
-        )
-        .surface(Surface::ActionHint)
-        .hover(Hover::Reveal {
-            group: HINT,
-            until: 0.0,
-        });
-        out.quick = Some(
-            Node::row(0.0, vec![icon, hint])
-                .surface(if row.translation.is_some() {
-                    Surface::IconSwitch(tone)
-                } else {
-                    Surface::IconButton
-                })
-                .press(press)
-                .hover(Hover::Group(HINT)),
-        );
+        out.quick = Some(quick_button(
+            press,
+            ctx.t(label),
+            tone,
+            row.translation.is_some(),
+        ));
     }
     // MessageLogger owns the separate pinned remove button.
     if let (true, true, true, Some(channel)) = (
@@ -835,6 +810,34 @@ fn translated(id: u64, shown: &MessageTranslation, ctx: &mut Ctx<'_>) -> Node {
             ctx.enter(quote, Key::new("tr", id, 3))
         }
     }
+}
+
+/// The same GPUI content for the early native slot and the legacy row path.
+pub(crate) fn quick_button(press: Press, label: String, tone: Tone, translated: bool) -> Node {
+    let icon = Node::Icon {
+        path: "icons/Language.svg",
+        size: 16.0,
+        color: tone.rgb().unwrap_or_default(),
+        text: if translated { "↶" } else { "文" }.into(),
+    };
+    const HINT: &str = "pc-translate-hint";
+    let hint = Node::row(
+        0.0,
+        vec![Node::text(label, Tone::Rgb(0xffffff), Size::Small)],
+    )
+    .surface(Surface::ActionHint)
+    .hover(Hover::Reveal {
+        group: HINT,
+        until: 0.0,
+    });
+    Node::row(0.0, vec![icon, hint])
+        .surface(if translated {
+            Surface::IconSwitch(tone)
+        } else {
+            Surface::IconButton
+        })
+        .press(press)
+        .hover(Hover::Group(HINT))
 }
 
 #[cfg(test)]

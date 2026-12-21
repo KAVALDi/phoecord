@@ -1371,6 +1371,13 @@ impl RowClicks {
     pub fn press(&self, key: usize) -> Option<u64> {
         let (action, entity) = {
             let mut inner = self.shared.lock();
+            #[cfg(native_hooks)]
+            let action = if key >= super::toolbar::KEY_BASE {
+                super::toolbar::action(key)?
+            } else {
+                inner.actions.get(key).cloned()?
+            };
+            #[cfg(not(native_hooks))]
             let action = inner.actions.get(key).cloned()?;
             match action {
                 RowAction::History(id) => inner.state.toggle_history(id),
@@ -1459,6 +1466,14 @@ pub unsafe fn add<M: Memory + Send + Sync + 'static, S: RowSource>(
     source: S,
     shared: Arc<Shared>,
 ) {
+    #[cfg(native_hooks)]
+    if settings.translate_button
+        && builders.clicks.is_some()
+        && builders.layout
+        && builders.styling.is_some()
+    {
+        super::toolbar::provide(builders);
+    }
     let _ = LIVE.set(shared.clone());
     if let Some(frames) = frames {
         let _ = ROW_FRAMES.set(frames);

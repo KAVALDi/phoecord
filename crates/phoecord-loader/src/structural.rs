@@ -431,7 +431,10 @@ impl Cache {
     pub fn default_path(local_app_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
         Some(
             PathBuf::from(local_app_data?)
-                .join("PhoeCord")
+                .join(phoecord_core::experiment::ID.map_or_else(
+                    || PathBuf::from("PhoeCord"),
+                    |id| PathBuf::from("PhoeCord-Labs").join(id),
+                ))
                 .join("locators.json"),
         )
     }

@@ -300,7 +300,17 @@ unsafe extern "C-unwind" fn on_click(data: *const usize, event: usize, window: u
 /// of the process; `None` once [`CALLBACKS`] keys have one.
 fn callback(key: usize) -> Option<usize> {
     static BOXES: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
-    let mut boxes = BOXES
+    // Non-recycled toolbar keys must not consume the other surfaces' budget.
+    #[cfg(native_hooks)]
+    static TOOLBAR: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
+    let pool = &BOXES;
+    #[cfg(native_hooks)]
+    let pool = if super::toolbar::toolbar_key(key) {
+        &TOOLBAR
+    } else {
+        pool
+    };
+    let mut boxes = pool
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

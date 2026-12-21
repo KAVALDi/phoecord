@@ -415,9 +415,13 @@ impl KitDraw<'_> {
                     id: None,
                 };
                 // SAFETY: forwarded from the caller's contract; each child is used once.
-                unsafe { self.builders.block(&block) }
-                    .ok()
-                    .map(|b| b.element)
+                unsafe { self.builders.block(&block) }.ok().map(|built| {
+                    #[cfg(native_hooks)]
+                    if click.is_some_and(|c| super::toolbar::toolbar_key(c.key)) {
+                        super::toolbar::listener(&built);
+                    }
+                    built.element
+                })
             }
         }
     }
