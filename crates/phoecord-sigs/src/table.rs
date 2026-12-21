@@ -813,58 +813,9 @@ fn check_message_menu_image() {
     let l = &t.layouts;
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
     let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
-    // Report the shapes at the GPUI boundary only. No client code is executed.
-    if let Ok(h) = crate::locate::hover_bar::hover_bar(&ix) {
-        use iced_x86::{Decoder, Formatter, IntelFormatter};
-        let call = |addr, i: usize| ix.func(addr).unwrap().calls()[i];
-        let wrap = ix.func(h.wrap).unwrap();
-        let more = ix
-            .flat_loaders(
-                ix.literal_bases(b"hover-bar-more")[0]..ix.literal_bases(b"hover-bar-more")[0] + 1,
-            )
-            .one("more")
-            .unwrap()
-            .start;
-        let ctor = call(h.wrap, 0);
-        let id = call(h.wrap, 1);
-        let set = call(
-            more,
-            ix.func(more)
-                .unwrap()
-                .calls()
-                .iter()
-                .position(|v| *v == h.button)
-                .unwrap()
-                + 1,
-        );
-        println!(
-            "menu-check names id={} second={} len={} build={}",
-            set == id,
-            set == call(h.wrap, 2),
-            wrap.calls().len(),
-            h.build
-        );
-        for (name, addr) in [
-            ("ctor", call(ctor, 0)),
-            ("set", set),
-            ("second", call(h.wrap, 2)),
-            ("unique", call(call(h.append, 0), 0)),
-            ("more", more),
-            ("wrap", h.wrap),
-        ] {
-            let Ok(f) = ix.func(addr) else { continue };
-            let bytes = ix.image.read(addr, f.size()).unwrap();
-            let mut decoder = Decoder::with_ip(64, bytes, addr as u64, 0);
-            let mut fmt = IntelFormatter::new();
-            let mut ops = Vec::new();
-            while decoder.can_decode() && ops.len() < 85 {
-                let mut op = String::new();
-                fmt.format(&decoder.decode(), &mut op);
-                ops.push(op);
-            }
-            println!("menu-check {name} size={} {}", f.size(), ops.join(";"));
-        }
-    }
+    let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
+    println!("menu-check hover mount={mount}");
+    assert!(mount, "Win64 toolbar node ABI not verified");
     let pair = (menu.channel_id_offset, menu.message_id_offset);
     let ids = t
         .element_ids

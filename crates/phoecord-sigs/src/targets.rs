@@ -1095,6 +1095,7 @@ impl Targets {
             }),
             hover_bar: crate::locate::hover_bar::hover_bar(ix).map(|h| {
                 crate::locate::hover_bar::HoverBar {
+                    mount: h.mount.map(|m| m.map(rva)),
                     build: rva(h.build),
                     wrap: rva(h.wrap),
                     button: rva(h.button),

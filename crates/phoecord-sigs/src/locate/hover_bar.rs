@@ -1,11 +1,11 @@
 //! The message hover bar's builder, wrapper and native button builder (P.96).
 //!
-//! On Phoenix 2.0.x the hover bar is a `Div` row built by
-//! `build(state, row, animate) -> Div` (the function that calls the "hover-bar-more" button
+//! On Phoenix 2.0.x the hover bar is a Phoenix node row built by
+//! `build(state, row, animate) -> Node` (the function that calls the "hover-bar-more" button
 //! builder). It appends native buttons with `append(row, button)` and wraps the row with
-//! `wrap(content, opacity) -> Div`, which gives the container the element id `"hover-bar"`.
+//! `wrap(content, opacity) -> Node`, which gives the container the element id `"hover-bar"`.
 //! The native button builder takes `(context, key, key_len, icon, label, action, ...)` and returns
-//! the button `Div`.
+//! a node handle.
 //!
 //! The locator anchors on the exact string literals `"hover-bar"` and `"hover-bar-more"`; the
 //! rest is read from the call graph of those two functions. It runs on x86-64 only (the locator
@@ -30,11 +30,15 @@ const FALLBACK_MESSAGE_ID: usize = 0x6b0;
 /// Where the hover bar is built and how to add a native button to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HoverBar {
-    /// `fn(state, row, animate) -> Div`: the hover bar builder.
+    /// Constructor and both name setters used by the wrapper, only on the verified
+    /// Win64 node ABI. Never treat a Phoenix node as a GPUI Div.
+    #[serde(default)]
+    pub mount: Option<[usize; 3]>,
+    /// `fn(state, row, animate) -> Node`: the hover bar builder.
     pub build: usize,
-    /// `fn(content, opacity) -> Div`: wraps the content row in the `"hover-bar"` container.
+    /// `fn(content, opacity) -> Node`: wraps the content row in the `"hover-bar"` container.
     pub wrap: usize,
-    /// `fn(context, key, key_len, icon, label, action, ..) -> Div`: one native button.
+    /// `fn(context, key, key_len, icon, label, action, ..) -> Node`: one native button.
     pub button: usize,
     /// `fn(inner: *mut Div) -> *mut Interactivity`: the hover bar `Div`'s interactivity getter.
     pub interactivity: usize,
@@ -165,7 +169,9 @@ pub fn hover_bar(ix: &Index<'_>) -> Found<HoverBar> {
         .and_then(|at| u32::try_from(at).ok())
         .unwrap_or(LANGUAGE_ICON);
 
+    let mount = node_mount(ix, build, wrap, append, set_id);
     Ok(HoverBar {
+        mount,
         build,
         wrap,
         button,
@@ -174,4 +180,48 @@ pub fn hover_bar(ix: &Index<'_>) -> Found<HoverBar> {
         message_id,
         icon,
     })
+}
+
+/// Match both branches of the Win64 action builder. The loaded message is
+/// captured by the native action context. The opacity is the second wrap
+/// argument. append consumes two node handles and returns the unique owner.
+fn node_mount(
+    ix: &Index<'_>,
+    build: usize,
+    wrap: usize,
+    append: usize,
+    set_id: usize,
+) -> Option<[usize; 3]> {
+    let calls = ix.func(wrap).ok()?.calls();
+    let [new, name, test, ..] = calls.as_slice() else {
+        return None;
+    };
+    if *test != set_id || *name == set_id || !calls.contains(&append) {
+        return None;
+    }
+    let body = |address| {
+        let f = ix.func(address).ok()?;
+        ix.image.read(address, f.size())
+    };
+    let has = |bytes: &[u8], pat: &[u8]| bytes.windows(pat.len()).any(|w| w == pat);
+    let load = &[0x48, 0x8b, 0x79, 0x58][..]; // mov rdi,[rcx+58h]
+    let branch = ix
+        .func(wrap)
+        .ok()?
+        .callers()
+        .iter()
+        .find(|f| f.start != build)?
+        .start;
+    let push = *ix.func(append).ok()?.calls().get(1)?;
+    let inner = body(push)?;
+    (has(body(build)?.get(..80)?, load)
+        && has(body(branch)?.get(..64)?, &[0x48, 0x8b, 0x41, 0x58])
+        && ix.func(build).ok()?.calls().contains(&branch)
+        && has(body(wrap)?.get(..50)?, &[0x0f, 0x28, 0xf1])
+        && has(body(set_id)?, &[0x48, 0x89, 0x78, 0x70])
+        && has(body(*name)?, &[0x80, 0xa0, 0xfc, 0, 0, 0, 0xfb])
+        && has(inner, &[0x48, 0x8d, 0xbe, 0xb0, 0, 0, 0])
+        && has(inner, &[0x48, 0x8b, 0x81, 0xd0, 0, 0, 0])
+        && has(inner, &[0x49, 0xc1, 0xe0, 5]))
+    .then_some([*new, *name, *test])
 }
