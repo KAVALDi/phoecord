@@ -813,47 +813,30 @@ fn check_message_menu_image() {
     let l = &t.layouts;
     let size = l.menu_item_size.as_ref().ok().copied().unwrap_or_default();
     let menu = crate::locate::menu::message_context_menu(&ix).unwrap();
-    use crate::locate::favorite_media as media;
-    let poster = media::favorite_media(&ix).and_then(|m| media::poster(&ix, &m));
-    println!("menu-check poster={poster:x?}");
-    let h = crate::locate::hover_bar::hover_bar(&ix).unwrap();
-    let append = ix.func(h.append).unwrap().calls();
-    let _push = ix.func(append[1]).unwrap();
-    let show = |tag: &str, addr: usize| {
-        use iced_x86::{Decoder, Formatter, IntelFormatter};
-        let Ok(f) = ix.func(addr) else { return };
-        let mut fmt = IntelFormatter::new();
-        let mut decoder =
-            Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
-        let mut text = String::new();
-        for ins in (&mut decoder).into_iter().take(85) {
-            fmt.format(&ins, &mut text);
-            text.push(';');
-        }
-        println!("menu-check {tag} {addr:x} size={} {text}", f.size());
-    };
-    let probe = media::component_probe(&ix);
-    println!("menu-check probe={probe:x?}");
-    if let Ok([push, keyed, vt, component, _]) = probe {
-        let k = ix.func(keyed).unwrap().calls();
-        let mut siblings=Vec::new();
-        for f in ix.func(k[0]).unwrap().callers() {
-            if let Ok(f)=ix.func(f.start) {
-              let calls=f.calls();
-              if f.size()==241 && calls.len()==3 && calls[0]==k[0] {
-                siblings.push((f.start,calls[1],calls[2]));
-              }
-            }
-        }
-        println!("menu-check siblings={siblings:x?}");
-        if let Some((addr,boxer,convert))=siblings.first(){
-            show("ctor",*addr);show("boxer",*boxer);show("convert",*convert);
-        }
-        let _=(push,component,vt);
-    }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
     println!("menu-check hover mount={mount}");
     assert!(mount, "Win64 toolbar node ABI not verified");
+    let path = crate::locate::favorite_media::backend_component(&ix).unwrap();
+    let addr = ix.image.read_usize(path.vtable + 40).unwrap();
+    let f = ix.func(addr).unwrap();
+    use iced_x86::{Decoder, Formatter, IntelFormatter};
+    let mut fmt = IntelFormatter::new();
+    let mut decoder = Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
+    let mut output = Vec::new();
+    for ins in &mut decoder {
+        let mut text = String::new();
+        fmt.format(&ins, &mut text);
+        output.push(text);
+        if ins.mnemonic() == iced_x86::Mnemonic::Ret {
+            println!(
+                "menu-check return={}",
+                output[output.len().saturating_sub(60)..].join(";")
+            );
+        }
+    }
+    let component = t.hover_bar.as_ref().is_ok_and(|h| h.component.is_some());
+    println!("menu-check hover component={component}");
+    assert!(component, "Win64 GPUI component ABI not verified");
     let pair = (menu.channel_id_offset, menu.message_id_offset);
     let ids = t
         .element_ids

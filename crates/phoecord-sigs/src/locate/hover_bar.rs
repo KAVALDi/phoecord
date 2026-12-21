@@ -34,6 +34,9 @@ pub struct HoverBar {
     /// Win64 node ABI. Never treat a Phoenix node as a GPUI Div.
     #[serde(default)]
     pub mount: Option<[usize; 3]>,
+    /// Keyed GPUI component constructor , consuming node push and node fallback boxer.
+    #[serde(default)]
+    pub component: Option<[usize; 3]>,
     /// `fn(state, row, animate) -> Node`: the hover bar builder.
     pub build: usize,
     /// `fn(content, opacity) -> Node`: wraps the content row in the `"hover-bar"` container.
@@ -172,6 +175,7 @@ pub fn hover_bar(ix: &Index<'_>) -> Found<HoverBar> {
     let mount = node_mount(ix, build, wrap, append, set_id);
     Ok(HoverBar {
         mount,
+        component: mount.and_then(|m| component_mount(ix, append, m[1])),
         build,
         wrap,
         button,
@@ -226,4 +230,80 @@ fn node_mount(
         && has(inner, &[0x48, 0x8b, 0x81, 0xd0, 0, 0, 0])
         && has(inner, &[0x49, 0xc1, 0xe0, 5]))
     .then_some([*new, *name, *test])
+}
+
+// Compare both data flows, rather than treating a test id on a container as a
+// GPUI ElementId. On these Win64 clients append stores a tag-0 node handle.
+// Only the component push stores the boxed tag-10 element with its renderer.
+fn component_mount(ix: &Index<'_>, append: usize, name: usize) -> Option<[usize; 3]> {
+    let path = super::favorite_media::backend_component(ix).ok()?;
+    let body = |address| {
+        let f = ix.func(address).ok()?;
+        ix.image.read(address, f.size())
+    };
+    let has = |bytes: &[u8], pat: &[u8]| bytes.windows(pat.len()).any(|w| w == pat);
+    let common = ix.func(append).ok()?.calls();
+    let push = ix.func(path.push).ok()?.calls();
+    let bytes = body(path.push)?;
+    if common.len() != 2
+        || push.get(2..)? != common
+        || bytes.len() != 168
+        || !has(bytes, &[0x41, 0xb8, 0x68, 1, 0, 0])
+        || !has(bytes, &[0xc7, 0x02, 10, 0, 0, 0, 0x48, 0x89, 0x72, 8])
+    {
+        return None;
+    }
+    let keyed = body(path.keyed)?;
+    let calls = ix.func(path.keyed).ok()?.calls();
+    let key = *ix.func(name).ok()?.calls().first()?;
+    let render = ix.image.read_usize(path.vtable + 40)?;
+    if keyed.len() != 137
+        || calls.len() != 2
+        || calls[0] != key
+        || !has(keyed, &[0x48, 0x8b, 0x55, 0x48])
+        || !has(keyed, &[0x48, 0x89, 0x4e, 8, 0x48, 0x89, 0x7e, 0x10])
+        || !has(keyed, &[0x48, 0x89, 0x86, 0x60, 1, 0, 0])
+        || !has(
+            body(render)?.get(..128)?,
+            &[0x48, 0x8b, 0x82, 0xd8, 4, 0, 0],
+        )
+    {
+        return None;
+    }
+    // Win64 duplicates the fallback converters across codegen units. They
+    // must all resolve to ONE node boxer. Do not select an arbitrary copy.
+    let mut boxers = Vec::new();
+    for caller in ix.func(key).ok()?.callers() {
+        let Ok(f) = ix.func(caller.start) else {
+            continue;
+        };
+        if f.size() != 241 {
+            continue;
+        }
+        let calls = f.calls();
+        let [key_fn, boxer, _] = calls.as_slice() else {
+            continue;
+        };
+        if *key_fn != key {
+            continue;
+        }
+        let b = body(*boxer)?;
+        if b.len() == 98
+            && has(b, &[0xb9, 8, 0, 0, 0, 0xba, 8, 0, 0, 0])
+            && has(
+                b,
+                &[
+                    0x48, 0x89, 0x38, 0x48, 0x89, 0x46, 8, 0x48, 0xc7, 6, 5, 0, 0, 0,
+                ],
+            )
+        {
+            boxers.push(*boxer);
+        }
+    }
+    boxers.sort_unstable();
+    boxers.dedup();
+    let [boxer] = boxers.as_slice() else {
+        return None;
+    };
+    Some([path.keyed, path.push, *boxer])
 }
