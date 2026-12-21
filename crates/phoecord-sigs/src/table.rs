@@ -818,21 +818,24 @@ fn check_message_menu_image() {
     assert!(mount, "Win64 toolbar node ABI not verified");
     let path = crate::locate::favorite_media::backend_component(&ix).unwrap();
     let addr = ix.image.read_usize(path.vtable + 40).unwrap();
-    let f = ix.func(addr).unwrap();
-    use iced_x86::{Decoder, Formatter, IntelFormatter};
-    let mut fmt = IntelFormatter::new();
-    let mut decoder = Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
-    let mut output = Vec::new();
-    for ins in &mut decoder {
+    let gpui = crate::locate::gpui::gpui(&ix).unwrap();
+    let calls = ix.func(addr).unwrap().calls();
+    println!("menu-check gpui={:x} calls={calls:x?}", gpui.div_into_any);
+    for addr in [calls[calls.len() - 2], gpui.div_into_any] {
+        let f = ix.func(addr).unwrap();
+        use iced_x86::{Decoder, Formatter, IntelFormatter};
+        let mut fmt = IntelFormatter::new();
+        let mut decoder =
+            Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
         let mut text = String::new();
-        fmt.format(&ins, &mut text);
-        output.push(text);
-        if ins.mnemonic() == iced_x86::Mnemonic::Ret {
-            println!(
-                "menu-check return={}",
-                output[output.len().saturating_sub(60)..].join(";")
-            );
+        for ins in (&mut decoder).into_iter().take(100) {
+            fmt.format(&ins, &mut text);
+            text.push(';');
+            if ins.mnemonic() == iced_x86::Mnemonic::Ret {
+                break;
+            }
         }
+        println!("menu-check any {addr:x} {} {text}", f.size());
     }
     let component = t.hover_bar.as_ref().is_ok_and(|h| h.component.is_some());
     println!("menu-check hover component={component}");
