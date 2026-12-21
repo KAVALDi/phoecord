@@ -34,7 +34,7 @@ pub struct HoverBar {
     /// Win64 node ABI. Never treat a Phoenix node as a GPUI Div.
     #[serde(default)]
     pub mount: Option<[usize; 3]>,
-    /// Keyed GPUI component constructor , consuming node push and node fallback boxer.
+    /// Keyed GPUI component constructor, consuming node push and node fallback boxer.
     #[serde(default)]
     pub component: Option<[usize; 3]>,
     /// `fn(state, row, animate) -> Node`: the hover bar builder.
@@ -270,6 +270,20 @@ fn component_mount(ix: &Index<'_>, append: usize, name: usize) -> Option<[usize;
     {
         return None;
     }
+    // The last normal render call before temporary cleanup returns the erased
+    // element via an output pointer. Follow the actual tail jump (the padding
+    // between adjacent functions differs between Stable and Canary).
+    let calls = ix.func(render).ok()?.calls();
+    let thunk = *calls.get(calls.len().checked_sub(3)?)?;
+    let jump = ix.image.read(thunk, 5)?;
+    if jump[0] != 0xe9 {
+        return None;
+    }
+    let convert =
+        (thunk + 5).checked_add_signed(i32::from_le_bytes(jump[1..].try_into().ok()?) as isize)?;
+    if !returns_element(body(convert)?) {
+        return None;
+    }
     // Win64 duplicates the fallback converters across codegen units. They
     // must all resolve to ONE node boxer. Do not select an arbitrary copy.
     let mut boxers = Vec::new();
@@ -306,4 +320,37 @@ fn component_mount(ix: &Index<'_>, append: usize, name: usize) -> Option<[usize;
         return None;
     };
     Some([path.keyed, path.push, *boxer])
+}
+
+// An AnyElement return initializes four words, including the final zero
+// following the dynamic element's vtable. Only inspect the normal path.
+fn returns_element(code: &[u8]) -> bool {
+    use iced_x86::{Decoder, Mnemonic, OpKind, Register};
+    let mut out = Register::None;
+    let mut fields = 0;
+    for ins in Decoder::new(64, code, 0) {
+        if ins.mnemonic() == Mnemonic::Ret {
+            return fields == 15;
+        }
+        if ins.mnemonic() != Mnemonic::Mov {
+            continue;
+        }
+        if out == Register::None
+            && ins.op0_kind() == OpKind::Register
+            && ins.op1_register() == Register::RCX
+        {
+            out = ins.op0_register();
+        }
+        if out != Register::None
+            && ins.op0_kind() == OpKind::Memory
+            && ins.memory_base() == out
+            && ins.memory_index() == Register::None
+        {
+            let at = ins.memory_displacement64();
+            if at <= 24 && at.is_multiple_of(8) {
+                fields |= 1 << (at / 8);
+            }
+        }
+    }
+    false
 }
