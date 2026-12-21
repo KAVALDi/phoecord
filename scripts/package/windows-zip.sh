@@ -33,7 +33,8 @@ done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp "$rel/phoecord.exe" "$stage/"
-cp "$rel/phoecord-installer.exe" "$stage/"
+# The installed settings application owns the official update channel.
+if [ -z "${PHOECORD_BUILD_ID:-}" ]; then cp "$rel/phoecord-installer.exe" "$stage/"; fi
 mkdir "$stage/loader"
 cp "$rel/phoecord_loader.dll" "$stage/loader/version.dll"
 for f in LICENSE NOTICE TERMS.md TERMS.ru.md; do
@@ -60,9 +61,12 @@ fi
 
 # The launcher needs these three at fixed places; fail the release build if they are not there.
 "$py" - "$out/$name" <<'PY'
-import sys, zipfile
+import os, sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
-for need in ("phoecord.exe", "phoecord-installer.exe", "loader/version.dll"):
+required = ["phoecord.exe", "loader/version.dll"]
+if not os.environ.get("PHOECORD_BUILD_ID"):
+    required.append("phoecord-installer.exe")
+for need in required:
     if need not in names:
         sys.exit(f"::error::{need} is not in {sys.argv[1]}")
 if "version.dll" in names:

@@ -136,7 +136,11 @@ impl Proxy {
         force_decode: bool,
         ca_dir: &Path,
     ) -> Result<Arc<Proxy>> {
-        let ca = Arc::new(Authority::load_or_create(ca_dir)?);
+        let ca = Arc::new(if phoecord_core::experiment::ID.is_some() {
+            Authority::load(ca_dir)?
+        } else {
+            Authority::load_or_create(ca_dir)?
+        });
         let server_tls = ca.server_config();
         let net = Arc::new(Net::new());
         let mut shared = Shared::with_network(paths.data.join("plugins"), net.clone());

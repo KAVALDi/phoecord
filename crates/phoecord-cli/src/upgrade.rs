@@ -60,6 +60,9 @@ fn say_applied(u: &Updater<'_>, l10n: &Localizer) {
 /// check for a new one in the background ([`watch_updates`]). `true`: an update is being
 /// installed, exit now (the setup or launchd starts the new `phoecord run`).
 pub fn at_run_start(paths: &Paths, l10n: &Localizer) -> bool {
+    if phoecord_core::experiment::ID.is_some() {
+        return false;
+    }
     let fetch = HttpFetch;
     let u = updater(paths, &fetch);
     say_applied(&u, l10n);
@@ -178,6 +181,9 @@ fn apply_while_idle(paths: &Paths, u: &Updater<'_>) {
 /// what picked the client and must come back with it. `true`: the setup took over, exit now.
 /// Any failure is logged and kept for the window, and the client starts with this build.
 pub fn at_launch_start(paths: &Paths, l10n: &Localizer, env: Vec<(String, String)>) -> bool {
+    if phoecord_core::experiment::ID.is_some() {
+        return false;
+    }
     let fetch = HttpFetch;
     let u = updater(paths, &fetch);
     say_applied(&u, l10n);
@@ -292,6 +298,9 @@ pub fn splash_done(paths: &Paths) {
 /// to 5 s). A release found is downloaded and verified here and installed by the next launch
 /// ([`at_launch_start`]) or `phoecord run`; a lookup that fails or times out is only logged.
 pub fn spawn_launch_check(paths: &Paths) -> std::thread::JoinHandle<()> {
+    if phoecord_core::experiment::ID.is_some() {
+        return std::thread::spawn(|| {});
+    }
     let paths = Paths {
         config: paths.config.clone(),
         data: paths.data.clone(),
