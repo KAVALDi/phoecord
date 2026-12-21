@@ -1841,7 +1841,7 @@ pub(crate) fn component_probe(ix: &Index<'_>) -> Found<[usize; 5]> {
         push,
         keyed,
         vtable,
-        node_component(ix, abi, keyed)?,
-        element_size(ix, push)?,
+        wrapper,
+        element_size(ix, push).unwrap_or_default(),
     ])
 }

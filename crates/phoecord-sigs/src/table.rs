@@ -837,7 +837,7 @@ fn check_message_menu_image() {
     if let Ok([push, keyed, vt, component, _]) = probe {
         show("push", push);
         show("keyed", keyed);
-        show("component", component);
+        show("wrapper", component);
         if let Some(b) = ix.image.read(vt + 40, 8) {
             show("render", usize::from_le_bytes(b.try_into().unwrap()));
         }
