@@ -826,7 +826,7 @@ fn check_message_menu_image() {
         let mut decoder =
             Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
         let mut text = String::new();
-        for ins in (&mut decoder).into_iter().take(55) {
+        for ins in (&mut decoder).into_iter().take(85) {
             fmt.format(&ins, &mut text);
             text.push(';');
         }
@@ -835,21 +835,20 @@ fn check_message_menu_image() {
     let probe = media::component_probe(&ix);
     println!("menu-check probe={probe:x?}");
     if let Ok([push, keyed, vt, component, _]) = probe {
-        let k=ix.func(keyed).unwrap().calls();
-        show("fallback", k[1]);
+        let k = ix.func(keyed).unwrap().calls();
         let mut siblings=Vec::new();
         for f in ix.func(k[0]).unwrap().callers() {
             if let Ok(f)=ix.func(f.start) {
-              let bytes=ix.image.read(f.start,f.size()).unwrap();
-              if bytes.windows(7).any(|p|p==[0xc6,0x86,0x40,1,0,0,0xff]) || (f.size()<400 && f.calls().contains(&k[1])) {
-                siblings.push((f.start,f.size(),f.calls()));
+              let calls=f.calls();
+              if f.size()==241 && calls.len()==3 && calls[0]==k[0] {
+                siblings.push((f.start,calls[1],calls[2]));
               }
             }
         }
         println!("menu-check siblings={siblings:x?}");
-        for (addr,_,_) in siblings.into_iter().filter(|x|x.0!=keyed).take(4){show("ctor",addr);}
-        show("append",h.append);
-        show("name",h.mount.unwrap()[1]);
+        if let Some((addr,boxer,convert))=siblings.first(){
+            show("ctor",*addr);show("boxer",*boxer);show("convert",*convert);
+        }
         let _=(push,component,vt);
     }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
