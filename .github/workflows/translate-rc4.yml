@@ -15,14 +15,22 @@ jobs:
       contents: write
     env:
       TAG: translate-native-1.4.0-rc.4
-      SOURCE: e9b79172107077bf37445e3de2557191fdce182b
+      RELEASE_SOURCE: e9b79172107077bf37445e3de2557191fdce182b
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.SOURCE }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify branch revision against the RC4 tag
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$RELEASE_SOURCE"
+          git diff --exit-code "$RELEASE_SOURCE" HEAD -- . ':(exclude).github/workflows'
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify that diagnostics only emit counters
         shell: pwsh
@@ -95,5 +103,5 @@ jobs:
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
-          test "$(gh api "$endpoint" --jq .target_commitish)" = "$SOURCE"
+          test "$(gh api "$endpoint" --jq .target_commitish)" = "$RELEASE_SOURCE"
           gh release upload "$TAG" out/* --clobber
