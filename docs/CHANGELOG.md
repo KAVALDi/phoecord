@@ -4,6 +4,10 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Changed
+
+- Translate can replace message text locally, restore the original from the same menu and show a quick action on supported Windows message toolbars. Turn off `replaceText` to keep the separate translation card. Unset target languages follow Discord's interface language. Explicit language choices take precedence.
+
 ## [1.4.3] - 2026-12-20
 
 Canary 2.0.102037 supported on Windows; new plugins TimezoneDB, NoServerEmojis, AccountPanelServerProfile, MutedServersActivityBadge and NoMiddleClickPaste.
