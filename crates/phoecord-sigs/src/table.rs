@@ -835,31 +835,22 @@ fn check_message_menu_image() {
     let probe = media::component_probe(&ix);
     println!("menu-check probe={probe:x?}");
     if let Ok([push, keyed, vt, component, _]) = probe {
-        show("push", push);
-        show("keyed", keyed);
-        show("wrapper", component);
-        if let Some(b) = ix.image.read(vt + 40, 8) {
-            show("render", usize::from_le_bytes(b.try_into().unwrap()));
-        }
-    }
-    for (name, addr) in [("button", h.button), ("wrap", h.wrap)] {
-        let f = ix.func(addr).unwrap();
-        let calls: Vec<_> = f
-            .calls()
-            .into_iter()
-            .map(|c| (c, ix.func(c).ok().map_or(0, |t| t.size())))
-            .collect();
-        println!("menu-check {name} calls={calls:x?}");
-    }
-    if let Ok(m) = media::favorite_media(&ix) {
-        let f = ix.func(m.render).unwrap();
-        let mut pairs = Vec::new();
-        for w in f.calls().windows(2) {
-            if ix.func(w[1]).is_ok_and(|t| t.calls().contains(&append[1])) {
-                pairs.push((w[0], w[1]));
+        let k=ix.func(keyed).unwrap().calls();
+        show("fallback", k[1]);
+        let mut siblings=Vec::new();
+        for f in ix.func(k[0]).unwrap().callers() {
+            if let Ok(f)=ix.func(f.start) {
+              let bytes=ix.image.read(f.start,f.size()).unwrap();
+              if bytes.windows(7).any(|p|p==[0xc6,0x86,0x40,1,0,0,0xff]) || (f.size()<400 && f.calls().contains(&k[1])) {
+                siblings.push((f.start,f.size(),f.calls()));
+              }
             }
         }
-        println!("menu-check attachment={pairs:x?}");
+        println!("menu-check siblings={siblings:x?}");
+        for (addr,_,_) in siblings.into_iter().filter(|x|x.0!=keyed).take(4){show("ctor",addr);}
+        show("append",h.append);
+        show("name",h.mount.unwrap()[1]);
+        let _=(push,component,vt);
     }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
     println!("menu-check hover mount={mount}");
