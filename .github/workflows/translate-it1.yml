@@ -1,0 +1,167 @@
+name: Translate Native IT1 Windows
+on:
+  push:
+    branches: [chore/translate-integration-preview]
+    paths: [.github/workflows/translate-it1.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: translate-native-it1
+jobs:
+  package:
+    if: github.repository == 'T3M4Z/phoecord'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      TAG: translate-native-1.4.3-integration.1
+      RELEASE_SOURCE: 89b9f2e193095f02dbe0edb5c66c2bb63b6e3c14
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify branch revision against the IT1 tag
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$RELEASE_SOURCE"
+          git diff --exit-code "$RELEASE_SOURCE" HEAD -- . ':(exclude).github/workflows'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify that diagnostics only emit counters
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP sample.log
+          $proxy = Join-Path $env:RUNNER_TEMP sample-proxy.log
+          @(
+            '[1609459199.000] [pid 3] phoecord-loader 1 started in old'
+            '[1609459199.010] [pid 3] context menu: no menu layout'
+            '[1609459200.000] [pid 5] phoecord-loader 1 started in private'
+            '[1609459201.010] [pid 3] translate: native message menu clicked'
+            '[1609459202.010] [pid 5] translate: native message menu clicked'
+            '[1609459202.020] [pid 5] translate: native section prepared'
+            '[1609459202.020] [pid 3] translate: toolbar stale click'
+            '[1609459202.021] [pid 5] translate: toolbar slot first'
+            '[1609459202.021] [pid 5] translate: toolbar component rendered'
+            '[1609459202.021] [pid 5] translate: toolbar listener attached'
+            '[1609459202.021] [pid 5] translate: toolbar action inserted'
+            '[1609459202.022] [pid 5] translate: row translate clicked'
+            '[1609459202.023] [pid 5] translate: native caption planned'
+            '[1609459203.010] [pid 5] translate: translate record appended'
+          ) | Set-Content $log
+          @(
+            '2020-12-31T23:59:59.000000Z INFO translate: translation ready'
+            '2021-01-01T00:00:03.000000Z INFO translate: native update queued'
+            '2021-01-01T00:00:03.100000Z INFO translate: translation ready'
+          ) | Set-Content $proxy
+          $out = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog $proxy
+          if ($out -notmatch '^[a-z_]+=[0-9]+$') { throw 'Unexpected report' }
+          foreach ($check in 'layout_missing=0','section_prepared=1','toolbar_first=1','toolbar_render=1','toolbar_listener=1','toolbar_stale=0','toolbar_inserted=1','caption_planned=1','update_queued=1','local_update_queued=0','quick_click=1','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
+            if ($out -notcontains $check) { throw "Missing $check" }
+          }
+          $short = & ./scripts/package/translate-diagnostics.ps1 -Log $log -Tail 1
+          if ($short -ne 'session_found=0') { throw 'Missing start not handled' }
+          $absent = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog "$proxy.none"
+          if ($absent -notcontains 'proxy_session=0') { throw 'Missing proxy not handled' }
+      - name: Test Translate, menu routing and message rows
+        shell: bash
+        run: |
+          cargo test --locked -p phoecord-core --lib experiment::tests
+          cargo test --locked -p phoecord-plugins --lib translate::tests
+          cargo test --locked -p phoecord-transport --lib menu::tests
+          cargo test --locked -p phoecord-loader --lib context_menu
+          cargo test --locked -p phoecord-loader --lib hooks::toolbar::tests -- --test-threads=1
+          cargo test --locked -p phoecord-loader --lib row_ui
+          cargo test --locked -p phoecord-loader --lib ui::section::languages::tests
+          cargo test --locked -p phoecord-transport --lib discord_locale
+          cargo test --locked -p phoecord-loader --lib pushes_sync_translations_channels_and_dismissals
+      - name: Build Windows x64 and verify package
+        shell: bash
+        env:
+          PHOECORD_BUILD_ID: translate-it1-${{ env.RELEASE_SOURCE }}
+        run: |
+          set -eu
+          cargo build --release --locked -p phoecord-loader
+          export PHOECORD_LOADER_SHA256=$(sha256sum target/release/phoecord_loader.dll | cut -d' ' -f1)
+          cargo build --release --locked -p phoecord-cli
+          test "$(target/release/phoecord.exe --version | tr -d '\r')" = "phoecord 1.4.3+$PHOECORD_BUILD_ID"
+          if target/release/phoecord.exe upgrade; then exit 1; fi
+          export PHOECORD_CONFIG="$RUNNER_TEMP/foreign-config.toml"
+          target/release/phoecord.exe enable translate
+          test ! -f "$PHOECORD_CONFIG"
+          test -f "$LOCALAPPDATA/PhoeCord-Labs/$PHOECORD_BUILD_ID/config.toml"
+          bash scripts/package/windows-zip.sh "$TAG" out
+          cp scripts/package/translate.ru.md out/INSTALL-RU.md
+          cp scripts/package/translate.en.md out/INSTALL-EN.md
+          cd out
+          zip="phoecord-$TAG-windows-x86_64.zip"
+          python - "$zip" <<'PY'
+          from zipfile import ZipFile, ZIP_DEFLATED
+          import sys, os, hashlib
+          with ZipFile(sys.argv[1], 'a', ZIP_DEFLATED) as z:
+              build = os.environ['PHOECORD_BUILD_ID']
+              assert 'phoecord-installer.exe' not in z.namelist()
+              z.write('../scripts/package/Start-Translate.ps1','Start-Translate.ps1')
+              z.writestr('BUILD-ID.txt', build + '\n')
+              sums = {}
+              for path in ('phoecord.exe','loader/version.dll'):
+                  data = z.read(path)
+                  assert build.encode() in data
+                  sums[path] = hashlib.sha256(data).hexdigest()
+              assert sums['loader/version.dll'] == os.environ['PHOECORD_LOADER_SHA256']
+              assert sums['loader/version.dll'].encode() in z.read('phoecord.exe')
+              z.writestr('COMPONENTS.sha256', ''.join(f'{v}  {k}\n' for k,v in sums.items()))
+              z.write('INSTALL-RU.md')
+              z.write('INSTALL-EN.md')
+              z.write('../scripts/package/translate-diagnostics.ps1','translate-diagnostics.ps1')
+          with ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+          PY
+          sha256sum "$zip" INSTALL-RU.md INSTALL-EN.md > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Verify packaged identities and reject unrelated proxy sessions
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item out/*.zip).FullName -DestinationPath package
+          Set-Location package
+          $id = (Get-Content BUILD-ID.txt -Raw).Trim()
+          $v = "1.4.3+$id"
+          $version = & ./phoecord.exe --version
+          if ("$version".Trim() -cne "phoecord $v") { throw 'Wrong version' }
+          foreach ($file in 'phoecord.exe','loader/version.dll') {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            if ((Get-Content COMPONENTS.sha256) -notcontains "$hash  $file") { throw 'Wrong hash' }
+          }
+          "[1609459200.000] [pid 5] phoecord-loader $v started in private" | Set-Content loader.log
+          @(
+            "experiment: cli $v updates disabled, proxy loopback"
+            "experiment: verified loader $v sha256 abc"
+            "experiment: cli $v launched pid 5"
+            "2021-01-01T00:00:03.000000Z INFO experiment: proxy $v accepted loader pid 5"
+          ) | Set-Content proxy.log
+          $out = & ./translate-diagnostics.ps1 -Log loader.log -ProxyLog proxy.log
+          foreach ($key in 'session_found','cli_match','dll_verified','loader_match','proxy_match','proxy_session') {
+            if ($out -notcontains "$key=1") { throw "Missing $key" }
+          }
+          "2021-01-01T00:00:03.000000Z INFO experiment: proxy 1.4.3 accepted loader pid 5" | Set-Content proxy.log
+          $out = & ./translate-diagnostics.ps1 -Log loader.log -ProxyLog proxy.log
+          if ($out -notcontains 'proxy_match=0' -or $out -notcontains 'proxy_session=0') { throw 'Foreign proxy accepted' }
+          Set-Content -Path loader/version.dll -Value 'mismatched DLL'
+          try { & ./Start-Translate.ps1; throw 'Mixed ZIP accepted' }
+          catch { if ($_.Exception.Message -notlike 'Wrong loader/version.dll*') { throw } }
+      - name: Upload to the pinned Translate draft for review
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          endpoint="repos/$GITHUB_REPOSITORY/releases/491681725"
+          test "$(gh api "$endpoint" --jq .draft)" = true
+          test "$(gh api "$endpoint" --jq .prerelease)" = true
+          test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
+          test "$(gh api "$endpoint" --jq .target_commitish)" = "$RELEASE_SOURCE"
+          gh release upload "$TAG" out/* --clobber
