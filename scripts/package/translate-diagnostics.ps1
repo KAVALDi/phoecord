@@ -66,6 +66,8 @@ Write-Counts $loader ([ordered]@{
     toolbar_first = 'translate: toolbar slot first'
     toolbar_appended = 'translate: toolbar slot appended'
     toolbar_render = 'translate: toolbar component rendered'
+    toolbar_theme = 'translate: toolbar theme color'
+    toolbar_neutral = 'translate: toolbar neutral color'
     toolbar_svg_missing = 'translate: toolbar svg unavailable'
     toolbar_listener = 'translate: toolbar listener attached'
     toolbar_listener_missing = 'translate: toolbar listener missing'
