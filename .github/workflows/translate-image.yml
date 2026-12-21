@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/translate-image.yml
       - crates/phoecord-sigs/src/table.rs
+      - crates/phoecord-sigs/src/locate/hover_bar.rs
 permissions:
   contents: read
 jobs:
