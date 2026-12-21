@@ -1,12 +1,12 @@
-name: Translate Native RC6 Windows
+name: Translate Native RC7 Windows
 on:
   push:
     branches: [feat/translate-native]
-    paths: [.github/workflows/translate-rc6.yml]
+    paths: [.github/workflows/translate-rc7.yml]
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: translate-native-rc6
+concurrency: translate-native-rc7
 jobs:
   package:
     if: github.repository == 'T3M4Z/phoecord'
@@ -14,8 +14,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.6
-      RELEASE_SOURCE: c452627dd6faff6ae06a1cb69ad4f8c4d68967a2
+      TAG: translate-native-1.4.0-rc.7
+      RELEASE_SOURCE: 0e6e5e04bc4b5607461a0c609a126e1288c62d29
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
@@ -24,7 +24,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify branch revision against the RC6 tag
+      - name: Verify branch revision against the RC7 tag
         shell: bash
         run: |
           set -eu
@@ -76,12 +76,14 @@ jobs:
           cargo test --locked -p phoecord-loader --lib context_menu
           cargo test --locked -p phoecord-loader --lib hooks::toolbar::tests -- --test-threads=1
           cargo test --locked -p phoecord-loader --lib row_ui
+          cargo test --locked -p phoecord-loader --lib ui::section::languages::tests
+          cargo test --locked -p phoecord-transport --lib discord_locale
           cargo test --locked -p phoecord-loader --lib strip_requires_an_owned_named_action
           cargo test --locked -p phoecord-loader --lib pushes_sync_translations_channels_and_dismissals
       - name: Build Windows x64 and verify package
         shell: bash
         env:
-          PHOECORD_BUILD_ID: translate-rc6-${{ env.RELEASE_SOURCE }}
+          PHOECORD_BUILD_ID: translate-rc7-${{ env.RELEASE_SOURCE }}
         run: |
           set -eu
           cargo build --release --locked -p phoecord-loader
@@ -156,7 +158,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          endpoint="repos/$GITHUB_REPOSITORY/releases/491237511"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/491588829"
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
