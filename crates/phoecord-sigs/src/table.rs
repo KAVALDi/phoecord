@@ -819,51 +819,63 @@ fn check_message_menu_image() {
     let h = crate::locate::hover_bar::hover_bar(&ix).unwrap();
     let append = ix.func(h.append).unwrap().calls();
     let _push = ix.func(append[1]).unwrap();
-    let show = |tag: &str, addr: usize| {
-        use iced_x86::{Decoder, Formatter, IntelFormatter};
-        let Ok(f) = ix.func(addr) else { return };
-        let mut fmt = IntelFormatter::new();
-        let mut decoder =
-            Decoder::with_ip(64, ix.image.read(addr, f.size()).unwrap(), addr as u64, 0);
-        let mut text = String::new();
-        for ins in (&mut decoder).into_iter().take(55) {
-            fmt.format(&ins, &mut text);
-            text.push(';');
+    use iced_x86::{Decoder, Mnemonic, OpKind};
+    let mut groups = std::collections::BTreeMap::new();
+    for x in _push.callers().iter() {
+        let f = ix.func(x.start).unwrap();
+        if f.size() > 550 {
+            continue;
         }
-        println!("menu-check {tag} {addr:x} size={} {text}", f.size());
-    };
-    if let Ok(p) = poster {
-        show("component", p.component);
-        show("push", p.push);
-    }
-    for base in ix
-        .literal_bases(b"leyline::gpui_backend::")
-        .into_iter()
-        .take(18)
-    {
-        if let Some(slice) = ix.image.read(base, 90) {
-            let text: String = slice
-                .iter()
-                .take_while(|&&b| b.is_ascii_alphanumeric() || b"_:<>".contains(&b))
-                .map(|&b| char::from(b))
-                .collect();
-            let refs = ix.flat_loaders(base..base + 1);
-            let sizes: Vec<_> = refs.iter().take(8).map(|f| (f.start, f.size())).collect();
-            println!("menu-check backend {text} {sizes:x?}");
-            if text.contains("Claimed") {
-                for f in refs.iter().take(3) {
-                    show("claimed", f.start);
-                    for caller in f.callers().iter().take(3) {
-                        println!(
-                            "menu-check emit {:x} {} calls={:x?}",
-                            caller.start,
-                            caller.size(),
-                            caller.calls().iter().take(22).collect::<Vec<_>>()
-                        );
-                    }
+        let calls = f.calls();
+        if !calls.contains(&append[0]) {
+            continue;
+        }
+        let mut tag = 99;
+        let mut size = 0;
+        for ins in Decoder::new(64, ix.image.read(f.start, f.size()).unwrap(), 0) {
+            if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate32 {
+                if ins.op0_kind() == OpKind::Memory && ins.immediate32() < 32 {
+                    tag = ins.immediate32();
+                }
+                if (64..=1024).contains(&ins.immediate32()) {
+                    size = ins.immediate32();
                 }
             }
         }
+        let k = (tag, size, f.size(), calls.len());
+        let refs = f.callers().iter().count();
+        let entry = groups.entry(k).or_insert((0, 0));
+        if refs > entry.0 {
+            *entry = (refs, f.start)
+        }
+    }
+    for (i, chunk) in groups
+        .iter()
+        .filter(|(k, v)| k.0 != 99 && v.0 > 0)
+        .map(|(k, v)| format!("{k:x?}={v:x?}"))
+        .collect::<Vec<_>>()
+        .chunks(12)
+        .enumerate()
+    {
+        println!("menu-check variants{i} {}", chunk.join(" "));
+    }
+    for (&(tag, _, _, _), &(_, addr)) in groups
+        .iter()
+        .filter(|(k, v)| k.0 != 99 && k.0 >= 2 && v.0 > 0)
+        .take(16)
+    {
+        let f = ix.func(addr).unwrap();
+        let mut sites = Vec::new();
+        for caller in f.callers().iter().take(6) {
+            let calls = caller.calls();
+            if let Some(i) = calls.iter().position(|&a| a == addr)
+                && i > 0
+            {
+                let target = calls[i - 1];
+                sites.push((caller.start, target, ix.func(target).ok().map(|t| t.size())));
+            }
+        }
+        println!("menu-check push-{tag} {addr:x} sites={sites:x?}");
     }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
     println!("menu-check hover mount={mount}");
