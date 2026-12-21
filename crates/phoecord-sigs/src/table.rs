@@ -816,60 +816,45 @@ fn check_message_menu_image() {
     // Report the shapes at the GPUI boundary only. No client code is executed.
     if let Ok(h) = crate::locate::hover_bar::hover_bar(&ix) {
         use iced_x86::{Decoder, Formatter, IntelFormatter};
-        for (name, addr) in [("build", h.build), ("wrap", h.wrap), ("append", h.append)] {
-            let f = ix.func(addr).unwrap();
+        let call = |addr, i: usize| ix.func(addr).unwrap().calls()[i];
+        let wrap = ix.func(h.wrap).unwrap();
+        let other = wrap
+            .callers()
+            .iter()
+            .find(|f| f.start != h.build)
+            .unwrap()
+            .start;
+        let ctor = call(h.wrap, 0);
+        let id = call(h.wrap, 1);
+        let caller = ix
+            .func(h.build)
+            .unwrap()
+            .callers()
+            .iter()
+            .next()
+            .unwrap()
+            .start;
+        for (name, addr) in [
+            ("ctor", ctor),
+            ("id", id),
+            ("inner", call(h.append, 1)),
+            ("unique", call(h.append, 0)),
+            ("caller", caller),
+            ("other", other),
+            ("button", h.button),
+            ("inter", h.interactivity),
+        ] {
+            let Ok(f) = ix.func(addr) else { continue };
             let bytes = ix.image.read(addr, f.size()).unwrap();
             let mut decoder = Decoder::with_ip(64, bytes, addr as u64, 0);
             let mut fmt = IntelFormatter::new();
             let mut ops = Vec::new();
-            while decoder.can_decode() {
-                let ins = decoder.decode();
+            while decoder.can_decode() && ops.len() < 52 {
                 let mut op = String::new();
-                fmt.format(&ins, &mut op);
-                if ins.is_call_near() {
-                    let dest = ins.near_branch_target() as usize;
-                    if dest == h.wrap {
-                        op = "call wrap".into();
-                    }
-                    if dest == h.append {
-                        op = "call append".into();
-                    }
-                }
+                fmt.format(&decoder.decode(), &mut op);
                 ops.push(op);
             }
-            println!(
-                "menu-check {name} refs={} size={} row={:#x} head={}",
-                f.callers().iter().count(),
-                f.size(),
-                h.message_id,
-                ops[..ops.len().min(35)].join(";")
-            );
-            if name == "build" {
-                for (i, op) in ops.iter().enumerate() {
-                    if op == "call wrap"
-                        || op == "call append" && i == ops.iter().position(|o| o == op).unwrap()
-                    {
-                        println!(
-                            "menu-check boundary {}",
-                            ops[i.saturating_sub(13)..(i + 5).min(ops.len())].join(";")
-                        );
-                    }
-                }
-                let refs: Vec<_> = ops
-                    .iter()
-                    .filter(|o| o.starts_with("lea ") && !o.contains("rsp") && !o.contains("rip"))
-                    .take(28)
-                    .collect();
-                println!("menu-check context fields {refs:?}");
-                for caller in f.callers().iter().take(4) {
-                    let f = ix.func(caller.start).unwrap();
-                    println!(
-                        "menu-check caller rva={:x} size={}",
-                        f.start - ix.image.pdata.unwrap().image_base,
-                        f.size()
-                    );
-                }
-            }
+            println!("menu-check {name} size={} {}", f.size(), ops.join(";"));
         }
     }
     let pair = (menu.channel_id_offset, menu.message_id_offset);
