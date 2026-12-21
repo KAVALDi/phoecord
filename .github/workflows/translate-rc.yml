@@ -1,11 +1,11 @@
-name: Translate Native RC3 Windows
+name: Translate Native RC4 Windows
 on:
   push:
     branches: [feat/translate-native]
     paths: [.github/workflows/translate-rc.yml]
 permissions:
   contents: read
-concurrency: translate-native-rc3
+concurrency: translate-native-rc4
 jobs:
   package:
     if: github.repository == 'T3M4Z/phoecord'
@@ -13,8 +13,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.3
-      SOURCE: fcf5e471bcf3e8f9907d8de4e24e9f6643cfdcf9
+      TAG: translate-native-1.4.0-rc.4
+      SOURCE: e9b79172107077bf37445e3de2557191fdce182b
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
@@ -35,17 +35,19 @@ jobs:
             '[1609459201.010] [pid 3] translate: native message menu clicked'
             '[1609459202.010] [pid 5] translate: native message menu clicked'
             '[1609459202.020] [pid 5] translate: native section prepared'
-            '[1609459202.021] [pid 5] translate: inline result placed'
+            '[1609459202.021] [pid 5] translate: toolbar action inserted'
             '[1609459202.022] [pid 5] translate: row translate clicked'
+            '[1609459202.023] [pid 5] translate: native caption planned'
             '[1609459203.010] [pid 5] translate: translate record appended'
           ) | Set-Content $log
           @(
             '2020-12-31T23:59:59.000000Z INFO translate: translation ready'
+            '2021-01-01T00:00:03.000000Z INFO translate: native update queued'
             '2021-01-01T00:00:03.100000Z INFO translate: translation ready'
           ) | Set-Content $proxy
           $out = & ./scripts/package/translate-diagnostics.ps1 -Log $log -ProxyLog $proxy
           if ($out -notmatch '^[a-z_]+=[0-9]+$') { throw 'Unexpected report' }
-          foreach ($check in 'layout_missing=0','section_prepared=1','inline_placed=1','quick_click=1','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
+          foreach ($check in 'layout_missing=0','section_prepared=1','toolbar_inserted=1','caption_planned=1','update_queued=1','local_update_queued=0','quick_click=1','native_click=1','translate_added=1','ready=1','local_ready=0','proxy_session=1') {
             if ($out -notcontains $check) { throw "Missing $check" }
           }
           $short = & ./scripts/package/translate-diagnostics.ps1 -Log $log -Tail 1
@@ -59,6 +61,7 @@ jobs:
           cargo test --locked -p phoecord-transport --lib menu::tests
           cargo test --locked -p phoecord-loader --lib context_menu
           cargo test --locked -p phoecord-loader --lib row_ui
+          cargo test --locked -p phoecord-loader --lib strip_requires_an_owned_named_action
       - name: Build Windows x64 and verify package
         shell: bash
         run: |
@@ -86,7 +89,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          endpoint="repos/$GITHUB_REPOSITORY/releases/490290096"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/490811606"
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
