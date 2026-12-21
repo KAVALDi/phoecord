@@ -1800,3 +1800,48 @@ mod tests {
         assert!(GifLayout::new([0, 0x18, 0x48, 0x4c, 0x50], Some(0x40)).is_err());
     }
 }
+
+#[cfg(test)]
+pub(crate) fn component_probe(ix: &Index<'_>) -> Found<[usize; 5]> {
+    let abi = Abi::of(ix.isa)?;
+    let render = favorite_media(ix)?.render;
+    let body = Body::at(ix, abi, render).ok_or("attachment renderer is unreadable")?;
+    let flow = body.flow(ix);
+    let at = video_builder_call(ix, &body, &flow)?;
+    let Some(Val::Frame(out)) = flow.calls[at].int(0) else {
+        return Err("video builder has no return slot".to_owned());
+    };
+    // The node takes the component from the builder's slot next.
+    let push = flow
+        .calls
+        .get(at + 1)
+        .filter(|c| c.int(1) == Some(Val::Frame(out)))
+        .and_then(|c| c.target)
+        .ok_or("video component is not pushed into a node")?;
+    let builder_at = flow.calls[at].target.ok_or("video builder is unreadable")?;
+    let builder = Body::at(ix, abi, builder_at).ok_or("video builder is unreadable")?;
+    let builder_flow = builder.flow(ix);
+    // Its last call before returning wraps the closure in a component; the
+    // calls after the return unwind.
+    let ret = builder
+        .code
+        .iter()
+        .rposition(|i| i.mnemonic() == Mnemonic::Ret)
+        .ok_or("video builder never returns")?;
+    let wrapper = builder_flow
+        .calls
+        .iter()
+        .rev()
+        .find(|c| c.index < ret)
+        .and_then(|c| c.target)
+        .ok_or("video builder makes no component")?;
+    let (keyed, vtable) = keyed_component(ix, abi, wrapper)?;
+
+    Ok([
+        push,
+        keyed,
+        vtable,
+        node_component(ix, abi, keyed)?,
+        element_size(ix, push)?,
+    ])
+}
