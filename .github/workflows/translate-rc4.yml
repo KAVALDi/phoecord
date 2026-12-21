@@ -1,4 +1,4 @@
-name: Translate Native RC4 Windows
+name: Translate Native RC4 Build 2 Windows
 on:
   push:
     branches: [feat/translate-native]
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: translate-native-rc4
+concurrency: translate-native-rc4-b2
 jobs:
   package:
     if: github.repository == 'T3M4Z/phoecord'
@@ -14,8 +14,8 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: translate-native-1.4.0-rc.4
-      RELEASE_SOURCE: e9b79172107077bf37445e3de2557191fdce182b
+      TAG: translate-native-1.4.0-rc.4-build.2
+      RELEASE_SOURCE: c47f4cf28146bb8852780eee9838c87de0c59764
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "false"
     steps:
@@ -66,6 +66,7 @@ jobs:
       - name: Test Translate, menu routing and message rows
         shell: bash
         run: |
+          cargo test --locked -p phoecord-core --lib experiment::tests
           cargo test --locked -p phoecord-plugins --lib translate::tests
           cargo test --locked -p phoecord-transport --lib menu::tests
           cargo test --locked -p phoecord-loader --lib context_menu
@@ -74,18 +75,39 @@ jobs:
           cargo test --locked -p phoecord-loader --lib pushes_sync_translations_channels_and_dismissals
       - name: Build Windows x64 and verify package
         shell: bash
+        env:
+          PHOECORD_BUILD_ID: translate-rc4-b2-${{ env.RELEASE_SOURCE }}
         run: |
-          cargo build --release --locked -p phoecord-cli
+          set -eu
           cargo build --release --locked -p phoecord-loader
-          cargo build --release --locked -p phoecord-installer-gui
+          export PHOECORD_LOADER_SHA256=$(sha256sum target/release/phoecord_loader.dll | cut -d' ' -f1)
+          cargo build --release --locked -p phoecord-cli
+          test "$(target/release/phoecord.exe --version | tr -d '\r')" = "phoecord 1.4.0+$PHOECORD_BUILD_ID"
+          if target/release/phoecord.exe upgrade; then exit 1; fi
+          export PHOECORD_CONFIG="$RUNNER_TEMP/foreign-config.toml"
+          target/release/phoecord.exe enable translate
+          test ! -f "$PHOECORD_CONFIG"
+          test -f "$LOCALAPPDATA/PhoeCord-Labs/$PHOECORD_BUILD_ID/config.toml"
           bash scripts/package/windows-zip.sh "$TAG" out
           cp scripts/package/translate.ru.md out/INSTALL-RU.md
           cd out
           zip="phoecord-$TAG-windows-x86_64.zip"
           python - "$zip" <<'PY'
           from zipfile import ZipFile, ZIP_DEFLATED
-          import sys
+          import sys, os, hashlib
           with ZipFile(sys.argv[1], 'a', ZIP_DEFLATED) as z:
+              build = os.environ['PHOECORD_BUILD_ID']
+              assert 'phoecord-installer.exe' not in z.namelist()
+              z.write('../scripts/package/Start-Translate.ps1','Start-Translate.ps1')
+              z.writestr('BUILD-ID.txt', build + '\n')
+              sums = {}
+              for path in ('phoecord.exe','loader/version.dll'):
+                  data = z.read(path)
+                  assert build.encode() in data
+                  sums[path] = hashlib.sha256(data).hexdigest()
+              assert sums['loader/version.dll'] == os.environ['PHOECORD_LOADER_SHA256']
+              assert sums['loader/version.dll'].encode() in z.read('phoecord.exe')
+              z.writestr('COMPONENTS.sha256', ''.join(f'{v}  {k}\n' for k,v in sums.items()))
               z.write('INSTALL-RU.md')
               z.write('../scripts/package/translate-diagnostics.ps1','translate-diagnostics.ps1')
           with ZipFile(sys.argv[1]) as z:
@@ -93,13 +115,43 @@ jobs:
           PY
           sha256sum "$zip" INSTALL-RU.md > SHA256SUMS
           sha256sum -c SHA256SUMS
+      - name: Verify packaged identities and reject unrelated proxy sessions
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item out/*.zip).FullName -DestinationPath package
+          Set-Location package
+          $id = (Get-Content BUILD-ID.txt -Raw).Trim()
+          $v = "1.4.0+$id"
+          $version = & ./phoecord.exe --version
+          if ("$version".Trim() -cne "phoecord $v") { throw 'Wrong version' }
+          foreach ($file in 'phoecord.exe','loader/version.dll') {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            if ((Get-Content COMPONENTS.sha256) -notcontains "$hash  $file") { throw 'Wrong hash' }
+          }
+          "[1609459200.000] [pid 5] phoecord-loader $v started in private" | Set-Content loader.log
+          @(
+            "experiment: cli $v updates disabled, proxy loopback"
+            "experiment: verified loader $v sha256 abc"
+            "experiment: cli $v launched pid 5"
+            "2021-01-01T00:00:03.000000Z INFO experiment: proxy $v accepted loader pid 5"
+          ) | Set-Content proxy.log
+          $out = & ./translate-diagnostics.ps1 -Log loader.log -ProxyLog proxy.log
+          foreach ($key in 'session_found','cli_match','dll_verified','loader_match','proxy_match','proxy_session') {
+            if ($out -notcontains "$key=1") { throw "Missing $key" }
+          }
+          "2021-01-01T00:00:03.000000Z INFO experiment: proxy 1.4.3 accepted loader pid 5" | Set-Content proxy.log
+          $out = & ./translate-diagnostics.ps1 -Log loader.log -ProxyLog proxy.log
+          if ($out -notcontains 'proxy_match=0' -or $out -notcontains 'proxy_session=0') { throw 'Foreign proxy accepted' }
+          Set-Content -Path loader/version.dll -Value 'mismatched DLL'
+          try { & ./Start-Translate.ps1; throw 'Mixed ZIP accepted' }
+          catch { if ($_.Exception.Message -notlike 'Wrong loader/version.dll*') { throw } }
       - name: Upload to the pinned Translate draft for review
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          endpoint="repos/$GITHUB_REPOSITORY/releases/490811606"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/490894333"
           test "$(gh api "$endpoint" --jq .draft)" = true
           test "$(gh api "$endpoint" --jq .prerelease)" = true
           test "$(gh api "$endpoint" --jq .tag_name)" = "$TAG"
