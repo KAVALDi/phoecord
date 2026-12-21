@@ -818,7 +818,7 @@ fn check_message_menu_image() {
     println!("menu-check poster={poster:x?}");
     let h = crate::locate::hover_bar::hover_bar(&ix).unwrap();
     let append = ix.func(h.append).unwrap().calls();
-    let push = ix.func(append[1]).unwrap();
+    let _push = ix.func(append[1]).unwrap();
     let show = |tag: &str, addr: usize| {
         use iced_x86::{Decoder, Formatter, IntelFormatter};
         let Ok(f) = ix.func(addr) else { return };
@@ -836,20 +836,34 @@ fn check_message_menu_image() {
         show("component", p.component);
         show("push", p.push);
     }
-    let mut candidates = Vec::new();
-    for x in push.callers().iter() {
-        let f = ix.func(x.start).unwrap();
-        let calls = f.calls();
-        if f.size() < 600 && calls.contains(&append[0]) {
-            candidates.push((f.start, f.size(), calls.len()));
+    for base in ix
+        .literal_bases(b"leyline::gpui_backend::")
+        .into_iter()
+        .take(18)
+    {
+        if let Some(slice) = ix.image.read(base, 90) {
+            let text: String = slice
+                .iter()
+                .take_while(|&&b| b.is_ascii_alphanumeric() || b"_:<>".contains(&b))
+                .map(|&b| char::from(b))
+                .collect();
+            let refs = ix.flat_loaders(base..base + 1);
+            let sizes: Vec<_> = refs.iter().take(8).map(|f| (f.start, f.size())).collect();
+            println!("menu-check backend {text} {sizes:x?}");
+            if text.contains("Claimed") {
+                for f in refs.iter().take(3) {
+                    show("claimed", f.start);
+                    for caller in f.callers().iter().take(3) {
+                        println!(
+                            "menu-check emit {:x} {} calls={:x?}",
+                            caller.start,
+                            caller.size(),
+                            caller.calls().iter().take(22).collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
         }
-    }
-    println!(
-        "menu-check siblings={:x?}",
-        &candidates[..candidates.len().min(35)]
-    );
-    for &(addr, _, _) in candidates.iter().filter(|(_, _, c)| *c > 2).take(7) {
-        show("node-child", addr);
     }
     let mount = t.hover_bar.as_ref().is_ok_and(|h| h.mount.is_some());
     println!("menu-check hover mount={mount}");
