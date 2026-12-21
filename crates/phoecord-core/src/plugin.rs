@@ -1003,6 +1003,10 @@ pub enum MessageCommand {
 /// `Err("Host::<name> is not supported by this host")` (or `None`, nothing, or the key for `t`).
 /// Error texts are not a stable contract.
 pub trait Host {
+    /// Discord's UI locale, falling back to the host UI language when unavailable.
+    fn interface_locale(&self) -> String {
+        "en".into()
+    }
     /// This plugin's settings (its section of `config.toml`), e.g. `setting("emoji_size")`.
     fn setting(&self, key: &str) -> Option<Val>;
     /// Small per-plugin key/value store that survives restarts.

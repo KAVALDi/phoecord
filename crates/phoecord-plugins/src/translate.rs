@@ -4,7 +4,7 @@
 //! and contributors; authors Ven, AshtonMemer, koish1). Vencord translates a message you pick
 //! (context menu, hover button; the result shows under the message as "Translated from …") and,
 //! with `autoTranslate`, every message you send. The language pairs are `receivedInput` /
-//! `receivedOutput` (default `auto` → `en`) and `sentInput` / `sentOutput` (`auto` → `en`).
+//! `receivedOutput` (default `auto` → interface language) and `sentInput` / `sentOutput` (`auto` → interface language).
 //!
 //! Here, through `Host::fetch_with` to Google's endpoint that Vencord uses
 //! (`translate-pa.googleapis.com`, with Vencord's public key):
@@ -85,9 +85,9 @@ const WINDOW_CLOSE: &str = "close";
 /// The language settings the window edits: (setting, default, label key).
 const LANGUAGES: [(&str, &str, &str); 4] = [
     ("receivedInput", "auto", "setting-received-input"),
-    ("receivedOutput", "en", "setting-received-output"),
+    ("receivedOutput", "interface", "setting-received-output"),
     ("sentInput", "auto", "setting-sent-input"),
-    ("sentOutput", "en", "setting-sent-output"),
+    ("sentOutput", "interface", "setting-sent-output"),
 ];
 const MESSAGES: usize = 2_000;
 /// Auto-translated sends whose message id has not come back yet.
@@ -614,7 +614,7 @@ pub struct Translation {
 }
 
 /// A language setting: the window's choice (kv `lang.<key>`), else the setting, else `default`.
-fn setting(host: &dyn Host, key: &str, default: &str) -> String {
+fn configured(host: &dyn Host, key: &str, default: &str) -> String {
     host.kv_get(&format!("lang.{key}"))
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.is_empty())
@@ -624,6 +624,34 @@ fn setting(host: &dyn Host, key: &str, default: &str) -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// Discord uses regional locales. Only emit codes supported by this provider.
+fn interface_target(locale: &str) -> &'static str {
+    let locale = locale.trim().replace('_', "-").to_ascii_lowercase();
+    let mut parts = locale.split('-');
+    let base = parts.next().unwrap_or("");
+    match base {
+        "zh" if parts.any(|p| matches!(p, "tw" | "hk" | "mo" | "hant")) => "zh-TW",
+        "zh" => "zh-CN",
+        "he" => "iw",
+        "fil" => "tl",
+        "nb" | "nn" => "no",
+        "in" => "id",
+        _ => GOOGLE_LANGUAGES
+            .iter()
+            .find(|(code, _)| *code == base && *code != "auto")
+            .map_or("en", |(code, _)| *code),
+    }
+}
+
+fn setting(host: &dyn Host, key: &str, default: &str) -> String {
+    let value = configured(host, key, default);
+    if key.ends_with("Output") && value.eq_ignore_ascii_case("interface") {
+        interface_target(&host.interface_locale()).to_owned()
+    } else {
+        value
+    }
 }
 
 /// Vencord's `googleTranslate`.
@@ -756,7 +784,7 @@ fn target(host: &dyn Host, channel: u64) -> String {
     };
     read("channel", channel)
         .or_else(|| read("guild", host.channel_guild(channel)?))
-        .unwrap_or_else(|| setting(host, "receivedOutput", "en"))
+        .unwrap_or_else(|| setting(host, "receivedOutput", "interface"))
 }
 
 /// The name to show for a user object: global name, else username.
@@ -885,7 +913,10 @@ impl Translate {
             .with(ModalItem::Muted(host.t("window-hint", &[])));
         for (key, default, label) in LANGUAGES {
             let now = setting(host, key, default);
-            let name = language_name(&now).unwrap_or(&now).to_string();
+            let mut name = language_name(&now).unwrap_or(&now).to_string();
+            if configured(host, key, default) == "interface" {
+                name = format!("{} · {now}", host.t("language-interface", &[]));
+            }
             let label = format!("{} ({name})", host.t(label, &[]));
             modal = modal.field(key, label);
         }
@@ -948,6 +979,14 @@ impl Translate {
             if value.trim().is_empty() {
                 continue;
             }
+            if scoped.is_none() && value.trim() == "-" {
+                host.kv_set(&key, Val::Str(String::new()));
+                continue;
+            }
+            if field.ends_with("Output") && value.trim().eq_ignore_ascii_case("interface") {
+                host.kv_set(&key, Val::Str("interface".into()));
+                continue;
+            }
             match language_code(&value) {
                 // Only the source may be "detect".
                 Some(code) if code != "auto" || field.ends_with("Input") => {
@@ -981,7 +1020,7 @@ impl Translate {
         };
         let (from, to) = match (
             pair("receivedInput", "auto", inv.get("from")),
-            pair("receivedOutput", "en", inv.get("to")),
+            pair("receivedOutput", "interface", inv.get("to")),
         ) {
             (Ok(f), Ok(t)) => (f, t),
             (Err(bad), _) | (_, Err(bad)) => {
@@ -1245,7 +1284,7 @@ impl Translate {
         };
         let (from, to) = (
             setting(host, "sentInput", "auto"),
-            setting(host, "sentOutput", "en"),
+            setting(host, "sentOutput", "interface"),
         );
         match google(host, &text, &from, &to) {
             Ok(tr) => {
@@ -1592,6 +1631,43 @@ mod tests {
     use crate::testutil::{Rec, j, tr};
     use std::sync::Arc;
 
+    #[test]
+    fn interface_tracks_discord_without_overwriting_explicit_targets() {
+        for (locale, expected) in [
+            ("ru", "ru"),
+            ("en-GB", "en"),
+            ("pt-BR", "pt"),
+            ("es-419", "es"),
+            ("zh_Hant_HK", "zh-TW"),
+            ("zh-CN", "zh-CN"),
+            ("zh-TW", "zh-TW"),
+            ("nb-NO", "no"),
+            ("fil", "tl"),
+            ("he", "iw"),
+            ("uk", "uk"),
+            ("auto", "en"),
+            ("invalid", "en"),
+        ] {
+            assert_eq!(interface_target(locale), expected);
+            assert!(language_name(expected).is_some());
+        }
+        let mut h = Rec {
+            locale: Some("ru".into()),
+            ..Default::default()
+        };
+        assert_eq!(target(&h, 8), "ru");
+        assert_eq!(setting(&h, "sentOutput", "interface"), "ru");
+        h.settings
+            .insert("sentOutput".into(), Val::Str("en".into()));
+        h.locale = Some("pt-BR".into());
+        assert_eq!(target(&h, 8), "pt");
+        assert_eq!(setting(&h, "sentOutput", "interface"), "en");
+        h.kv_set("lang.receivedOutput", Val::Str("de".into()));
+        assert_eq!(target(&h, 8), "de");
+        h.kv_set("lang.receivedOutput", Val::Str("interface".into()));
+        assert_eq!(target(&h, 8), "pt");
+    }
+
     fn url(from: &str, to: &str, text: &str) -> String {
         format!(
             "https://{HOST}/v1/translate?params.client=gtx&dataTypes=TRANSLATION&key={GOOGLE_KEY}\
@@ -1853,10 +1929,10 @@ mod tests {
             action: WINDOW_SAVE,
         };
         ui(&p, &mut h, save);
-        assert_eq!(setting(&h, "receivedOutput", "en"), "de");
+        assert_eq!(setting(&h, "receivedOutput", "interface"), "de");
         assert_eq!(setting(&h, "sentInput", "auto"), "fr");
         assert_eq!(setting(&h, "receivedInput", "auto"), "auto");
-        assert_eq!(setting(&h, "sentOutput", "en"), "es");
+        assert_eq!(setting(&h, "sentOutput", "interface"), "es");
         assert_eq!(h.notes.len(), 2, "{:?}", h.notes);
         // The switch button flips auto-translate and reopens the window with it.
         let auto = UiEvent::ModalAction {
@@ -1882,7 +1958,7 @@ mod tests {
         };
         ui(&p, &mut h, closed);
         ui(&p, &mut h, save);
-        assert_eq!(setting(&h, "sentOutput", "en"), "es");
+        assert_eq!(setting(&h, "sentOutput", "interface"), "es");
     }
 
     #[test]

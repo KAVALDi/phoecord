@@ -90,6 +90,7 @@ pub type FetchCall = (String, Vec<(String, String)>, Option<Val>);
 /// UI plugins (stages 1.2.16 and 1.2.18), which talk to the user and to the API.
 #[derive(Default)]
 pub struct Rec {
+    pub locale: Option<String>,
     pub settings: HashMap<String, Val>,
     /// `(key, value)` pairs passed to `set_setting`, in order (`settings` is not changed, as the
     /// real host applies the file later).
@@ -186,6 +187,9 @@ impl Rec {
 }
 
 impl Host for Rec {
+    fn interface_locale(&self) -> String {
+        self.locale.clone().unwrap_or_else(|| "en".to_string())
+    }
     fn open_modal(&mut self, modal: phoecord_core::Modal) -> Result<(), String> {
         modal.check().map_err(|e| e.to_string())?;
         if !self.draws_modals {

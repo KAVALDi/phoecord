@@ -1273,7 +1273,7 @@ pub fn specs(id: &str) -> Vec<SettingSpec> {
             SettingSpec::new(
                 "sentOutput",
                 SettingKind::Text,
-                Val::Str("en".into()),
+                Val::Str("interface".into()),
                 "setting-sent-output",
             ),
             SettingSpec::new(
@@ -1285,7 +1285,7 @@ pub fn specs(id: &str) -> Vec<SettingSpec> {
             SettingSpec::new(
                 "receivedOutput",
                 SettingKind::Text,
-                Val::Str("en".into()),
+                Val::Str("interface".into()),
                 "setting-received-output",
             ),
         ],
