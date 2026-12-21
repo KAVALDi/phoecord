@@ -2,7 +2,8 @@ name: Translate Native RC4 Windows
 on:
   push:
     branches: [feat/translate-native]
-    paths: [.github/workflows/translate-rc.yml]
+    paths: [.github/workflows/translate-rc4.yml]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency: translate-native-rc4
