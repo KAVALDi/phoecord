@@ -622,7 +622,15 @@ impl Host for ProxyHost<'_> {
     }
 
     fn log(&mut self, message: &str) {
-        tracing::info!(plugin = %self.plugin, "{message}");
+        if phoecord_core::experiment::ID.is_some()
+            && self.plugin == "translate"
+            && message.starts_with("translate: ")
+            && !message.starts_with("translate: no window")
+        {
+            tracing::info!(target:"phoecord_lab", "{message}");
+        } else {
+            tracing::info!(plugin = %self.plugin, "{message}");
+        }
         self.shared.dev.log(&self.plugin, message);
     }
 

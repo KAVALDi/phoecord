@@ -26,7 +26,7 @@ pub const IDENTITY_PATH: &str = "/__phoecord";
 
 /// What [`IDENTITY_PATH`] answers: `phoecord <version>`.
 pub fn identity_body() -> String {
-    format!("phoecord {}\n", env!("CARGO_PKG_VERSION"))
+    format!("phoecord {}\n", phoecord_core::experiment::version())
 }
 
 /// Only this computer may use the proxy.

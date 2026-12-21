@@ -249,7 +249,7 @@ pub fn page(config: &Config, ui: &dyn Fn(&str) -> String) -> Page {
         .iter()
         .position(|(t, _)| *t == config.phoenix.transport)
         .unwrap_or(0);
-    let fields = vec![
+    let mut fields = vec![
         Field {
             setting: Setting::Language,
             label: ui("phoenix-pc-language"),
@@ -321,6 +321,9 @@ pub fn page(config: &Config, ui: &dyn Fn(&str) -> String) -> Page {
             warning: None,
         },
     ];
+    if phoecord_core::experiment::ID.is_some() {
+        fields.retain(|field| !matches!(field.setting, Setting::AutoUpdate | Setting::Transport));
+    }
     Page {
         title: ui("phoenix-pc-title"),
         subtitle: ui("phoenix-pc-sub"),

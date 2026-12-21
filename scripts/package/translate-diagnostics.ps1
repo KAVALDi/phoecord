@@ -1,6 +1,6 @@
 # Read-only. Output is limited to fixed labels and numeric counts.
 param(
-    [string]$Log = (Join-Path $env:LOCALAPPDATA 'PhoeCord\loader.log'),
+    [string]$Log,
     [string]$ProxyLog,
     [ValidateRange(1,100000)][int]$Tail = 50000
 )
@@ -14,12 +14,22 @@ function Write-Counts($Lines,$Events) {
         Write-Output "$key=$count"
     }
 }
+$manifest = Join-Path $PSScriptRoot 'BUILD-ID.txt'
+$expected = $null
+if (Test-Path -LiteralPath $manifest) {
+    $id = (Get-Content -LiteralPath $manifest -Raw).Trim()
+    if ($id -cnotmatch '^[a-z0-9-]+-[a-f0-9]{40}$') { throw 'Invalid build ID' }
+    $expected = "1.4.0+$id"
+    if (-not $Log) { $Log = Join-Path $env:LOCALAPPDATA "PhoeCord-Labs\$id\loader.log" }
+}
+if (-not $Log) { $Log = Join-Path $env:LOCALAPPDATA 'PhoeCord\loader.log' }
 $raw = @(Read-TailSafe $Log)
 $start = -1
 for ($i=$raw.Count-1; $i -ge 0; $i--) {
     if ($raw[$i] -match '^\[(\d+)\.(\d{3})\] \[pid (\d+)\] phoecord-loader \S+ started in ') {
         $start = $i
         $since = [DateTimeOffset]::FromUnixTimeMilliseconds(([long]$Matches[1] * 1000) + [long]$Matches[2])
+        $loaderPid = $Matches[3]
         $processTag = "[pid $($Matches[3])] "
         break
     }
@@ -70,12 +80,33 @@ $plugin = [ordered]@{
 $local = [ordered]@{}
 foreach ($key in $plugin.Keys) { $local["local_$key"] = $plugin[$key] }
 Write-Counts $loader $local
-$proxy = @(foreach ($line in (Read-TailSafe $ProxyLog)) {
+$history = @(Read-TailSafe $ProxyLog)
+if ($expected) {
+    $cli = $false
+    $verified = $false
+    foreach ($line in $history) {
+        if ($line.Contains('experiment: cli ') -and $line.Contains(' updates disabled,')) {
+            $cli = $false
+            $verified = $false
+        }
+        if ($line.Contains("experiment: verified loader $expected sha256 ")) { $verified = $true }
+        if ($line.TrimEnd().EndsWith("experiment: cli $expected launched pid $loaderPid")) { $cli = $true }
+    }
+    Write-Output "cli_match=$([int]$cli)"
+    Write-Output "dll_verified=$([int]$verified)"
+    Write-Output "loader_match=$([int]($raw[$start].Contains("phoecord-loader $expected started in ")))"
+}
+$proxy = @(foreach ($line in $history) {
     if ($line -match '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\s') {
         $stamp = [DateTimeOffset]::MinValue
         if ([DateTimeOffset]::TryParse($Matches[1], [ref]$stamp) -and $stamp -ge $since) { $line }
     }
 })
+if ($expected) {
+    $confirmed = @($proxy | Where-Object { $_.TrimEnd().EndsWith("experiment: proxy $expected accepted loader pid $loaderPid") }).Count -gt 0
+    Write-Output "proxy_match=$([int]$confirmed)"
+    if (-not $confirmed) { Write-Output 'proxy_session=0'; return }
+}
 if ($proxy.Count -eq 0) { Write-Output 'proxy_session=0'; return }
 Write-Output 'proxy_session=1'
 $plugin['routed'] = 'loader message menu click translate/translate given to translate'

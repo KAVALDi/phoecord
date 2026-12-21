@@ -186,7 +186,17 @@ pub fn serve_connection<R: BufRead, W: Write>(
             Err(e) => break format!("dropped: {e}"),
         };
         match msg {
-            Msg::Hello { pid, .. } => {
+            Msg::Hello {
+                pid,
+                ref loader_version,
+                ..
+            } => {
+                if !phoecord_core::experiment::compatible(loader_version) {
+                    break "incompatible loader build".to_string();
+                }
+                if phoecord_core::experiment::ID.is_some() {
+                    tracing::info!(target: "phoecord_lab", "experiment: proxy {} accepted loader pid {}", loader_version, pid);
+                }
                 // QuickMention's paste (P.42) goes to the client's window, not the proxy's.
                 phoecord_loader::ui::clipboard::set_client_pid(pid);
                 hello = Some(msg);
@@ -242,6 +252,14 @@ pub fn serve_connection<R: BufRead, W: Write>(
                         // that was never clicked.
                         match ui.menu_action(&plugin, &entry, &click) {
                             // Said for the live checks: which plugin heard which entry (no ids).
+                            Ok(())
+                                if phoecord_core::experiment::ID.is_some()
+                                    && plugin == "translate" =>
+                            {
+                                tracing::info!(
+                                    target: "phoecord_lab", "loader {} menu click {plugin}/{entry} given to {plugin}", click.menu
+                                )
+                            }
                             Ok(()) => tracing::info!(
                                 "loader {} menu click {plugin}/{entry} given to {plugin}",
                                 click.menu
