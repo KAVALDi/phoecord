@@ -4,6 +4,8 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+- Translate replaces displayed text by default on supported messages from other people. Plain multi-paragraph messages keep their line breaks in the provider request so that altered markers do not force a card.
+
 ## [1.5.1] - 2026-12-23
 
 QuestMaster does the quests played inside Discord; role colours in the new voice channel list; fixes for the "Gate-only" label, PhoeCord Portable and for several signed-in accounts.
