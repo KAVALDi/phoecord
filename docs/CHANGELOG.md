@@ -4,7 +4,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- Translate replaces displayed text by default on supported messages from other people. Plain multi-paragraph messages keep their line breaks in the provider request so that altered markers do not force a card.
+- Translate replaces displayed text by default on supported messages from other people. Plain paragraphs keep their line breaks in the provider request. Formatted messages can still replace displayed text when the provider changes marker spelling but preserves every marker in order. The local size limit uses the same byte budget for all languages.
 
 ## [1.5.1] - 2026-12-23
 
