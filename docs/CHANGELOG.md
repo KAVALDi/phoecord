@@ -4,7 +4,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- Translate cards can show the cached result in the message without another request. Use the row or toolbar action to restore the original. Translate can recover headings and paragraph breaks for plain posts when the translated lines still match the source. The card action preserves confirmed headings.
+- Translate cards can show the cached result in the message without another request. Use the row or toolbar action to restore the original. Translate can recover headings and paragraph breaks for plain posts when the translated lines still match the source. When the heading levels still match, Translate can also show the card's heading-preserving text automatically.
 
 - Translate replaces displayed text by default on supported messages from other people. Plain paragraphs keep their line breaks in the provider request. Formatted messages can still replace displayed text when the provider changes marker spelling but preserves every marker in order. The local size limit uses the same byte budget for all languages.
 
