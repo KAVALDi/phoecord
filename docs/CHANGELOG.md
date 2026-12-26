@@ -4,7 +4,7 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
-- Translate can replace text inside forwarded messages and restore it from the message row. The forward keeps its source link and attachments. Translate can also replace a single text field inside a rich embed while keeping its images and message buttons.
+- Translate can replace text inside forwarded messages and restore it from the message row. The forward keeps its source link and attachments. Translate can also replace several text fields across rich embeds while keeping their layout, media and message buttons.
 
 - Translate cards can show the cached result in the message without another request. Use the row or toolbar action to restore the original. Translate can recover headings and paragraph breaks for plain posts when the translated lines still match the source. When the heading levels still match, Translate can also show the card's heading-preserving text automatically.
 
