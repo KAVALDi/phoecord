@@ -43,7 +43,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::Instant;
 
 /// The most payloads that wait for the dispatch detour; the oldest are dropped beyond it.
-pub const MAX_QUEUED: usize = 1024;
+pub const MAX_QUEUED: usize = 2048;
 
 /// Writes one client → server frame to the live gateway connection; `false` when there is none.
 pub type FrameSink = Box<dyn Fn(Val) -> bool + Send + Sync>;
@@ -213,12 +213,30 @@ impl InProcessTransport {
         } else {
             "in-process transport off for this launch: the launcher set up no proxy, so the client talks to Discord directly and no network plugin runs; the next launch takes the proxy"
         });
-        let delivery = Delivery::new(engine.clone(), active, None, log.clone());
+        let delivery = Arc::new(Delivery::new(engine.clone(), active, None, log.clone()));
+        if active {
+            let weak = Arc::downgrade(&delivery);
+            engine.set_translate_cleanup(
+                move || {
+                    if let Some(delivery) = weak.upgrade() {
+                        let frames = phoecord_plugins::translate::shared_translations().disable();
+                        delivery.to_client(frames.into_iter().map(|(_, frame)| frame).collect());
+                    }
+                },
+                |id, update| {
+                    phoecord_plugins::translate::shared_translations()
+                        .invalidate_disable_restore(id, update)
+                },
+                |data| {
+                    phoecord_plugins::translate::shared_translations().disable_restore_holds(data)
+                },
+            );
+        }
         InProcessTransport {
             plan,
             active,
             hooks: HookRuntime::new(engine, found, log.clone()),
-            delivery: Arc::new(delivery),
+            delivery,
             queued: Breaker::new("delivery"),
             log,
             net: None,

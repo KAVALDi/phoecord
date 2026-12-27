@@ -67,7 +67,8 @@ pub struct Stats {
 
 /// Local payloads kept for a gateway connection that is busy. A plugin may make a hundred at once
 /// (ReadAllNotificationsButton's acks, MessageLogger after a bulk deletion).
-const LOCALS: usize = 1024;
+// Translate can restore up to 2,000 messages in one config change.
+const LOCALS: usize = 2048;
 /// How long [`Proxy::spawn_game_activity_sync`] waits for a session: `SESSION_POLLS` of these.
 const SESSION_POLL: Duration = Duration::from_millis(500);
 const SESSION_POLLS: u32 = 60;
@@ -191,7 +192,7 @@ impl Proxy {
         // MessageClickActions' reply and edit go back to the loader that asked (`message.click`).
         shared.message_commands = message_relay::shared();
         let dev_token = dev::new_token()?;
-        Ok(Arc::new(Proxy {
+        let proxy = Arc::new(Proxy {
             paths,
             engine: Engine::new(chain, shared, cfg),
             net,
@@ -212,7 +213,23 @@ impl Proxy {
             game_activity: std::sync::Mutex::new(()),
             stats: Stats::default(),
             dev_token,
-        }))
+        });
+        let locals = proxy.locals.clone();
+        proxy.engine.set_translate_cleanup(
+            move || {
+                for (account, payload) in
+                    phoecord_plugins::translate::shared_translations().disable()
+                {
+                    let _ = locals.send(Local { account, payload });
+                }
+            },
+            |id, update| {
+                phoecord_plugins::translate::shared_translations()
+                    .invalidate_disable_restore(id, update)
+            },
+            |data| phoecord_plugins::translate::shared_translations().disable_restore_holds(data),
+        );
+        Ok(proxy)
     }
 
     /// Write this proxy's dev console token to `dev-token` in the data folder, so

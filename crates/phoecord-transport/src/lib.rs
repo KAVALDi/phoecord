@@ -45,7 +45,7 @@ use phoecord_core::{
 };
 use phoecord_plugin_runtime::package::PackageSet;
 use phoecord_plugin_runtime::{Chain, Outcome};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Translate and what only it is told (its `ID`, `DELETED_MESSAGES`, `LOCAL_UPDATE` and
 /// `LOCAL_MARK`; this crate knows the plugins only in tests, which compare them).
@@ -53,6 +53,15 @@ const TRANSLATE: &str = "translate";
 const TRANSLATE_DELETED: &str = "PHOECORD_TRANSLATE_DELETED_MESSAGES";
 const TRANSLATE_LOCAL_UPDATE: &str = "PHOECORD_LOCAL_MESSAGE_UPDATE";
 const TRANSLATE_MARK: &str = "phoecord_translate";
+const TRANSLATE_DISABLE_RESTORE: &str = "phoecord_translate_disable_restore";
+
+type InvalidateRestore = dyn Fn(u64, Option<&Val>) + Send + Sync;
+
+struct TranslateCleanup {
+    disable: Box<dyn Fn() + Send + Sync>,
+    invalidate: Box<InvalidateRestore>,
+    holds: Box<dyn Fn(&Val) -> bool + Send + Sync>,
+}
 
 /// What the chain decided about a REST request.
 #[derive(Debug, PartialEq)]
@@ -107,6 +116,7 @@ pub struct Engine {
     /// An observer's allowlist (task 2.4.28): when set, only these plugins can ever run, whatever
     /// the config enables, and every later [`Engine::apply`] keeps to it.
     only: Option<Vec<String>>,
+    translate_cleanup: OnceLock<TranslateCleanup>,
 }
 
 impl Engine {
@@ -132,6 +142,7 @@ impl Engine {
             config: RwLock::new(Arc::new(Config::default())),
             packages: Mutex::new(None),
             only,
+            translate_cleanup: OnceLock::new(),
         };
         engine.apply(cfg);
         // The dev console (1.3.9) hears about every plugin run; with nobody attached this is a
@@ -149,8 +160,27 @@ impl Engine {
 
     /// Make `cfg` the live config and switch the chain to the plugins it enables.
     pub fn apply(&self, cfg: Config) {
+        let disabling_translate =
+            !cfg.is_enabled(TRANSLATE) && self.chain.enabled_ids().iter().any(|id| id == TRANSLATE);
         self.set_enabled_from(&cfg);
         *self.config.write().unwrap() = Arc::new(cfg);
+        if disabling_translate && let Some(cleanup) = self.translate_cleanup.get() {
+            (cleanup.disable)();
+        }
+    }
+
+    /// Connect Translate's off switch to the client's local dispatch transport.
+    pub fn set_translate_cleanup(
+        &self,
+        disable: impl Fn() + Send + Sync + 'static,
+        invalidate: impl Fn(u64, Option<&Val>) + Send + Sync + 'static,
+        holds: impl Fn(&Val) -> bool + Send + Sync + 'static,
+    ) {
+        let _ = self.translate_cleanup.set(TranslateCleanup {
+            disable: Box::new(disable),
+            invalidate: Box::new(invalidate),
+            holds: Box::new(holds),
+        });
     }
 
     fn set_enabled_from(&self, cfg: &Config) {
@@ -546,6 +576,16 @@ impl Engine {
             let me = session.or_else(|| self.place_account(channel, guild));
             message_facts::see_response(method, route, body, me);
         }
+        if status < 300
+            && route::lists_messages(method, route)
+            && let Some(cleanup) = self.translate_cleanup.get()
+        {
+            for message in body.as_list() {
+                if let Some(id) = message.id_at(&["id"]) {
+                    (cleanup.invalidate)(id, None);
+                }
+            }
+        }
         self.shared
             .dev
             .remember("rest_response", format!("{method} {route}"), || {
@@ -571,6 +611,12 @@ impl Engine {
     pub fn local_goes_out(&self, payload: &mut Val) -> bool {
         if payload.str_at(&["t"]) != Some("MESSAGE_UPDATE") {
             return true;
+        }
+        if payload.remove(TRANSLATE_DISABLE_RESTORE) {
+            return self
+                .translate_cleanup
+                .get()
+                .is_some_and(|cleanup| payload.get("d").is_some_and(|d| (cleanup.holds)(d)));
         }
         let cfg = self.cfg();
         let mut host = ProxyHost::new(&self.shared, &cfg);
@@ -626,6 +672,23 @@ impl Engine {
                 payload: payload.clone(),
             });
         if let Some(d) = payload.get("d") {
+            if let Some(cleanup) = self.translate_cleanup.get() {
+                match name.as_str() {
+                    "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" => {
+                        if let Some(id) = d.id_at(&["id"]) {
+                            (cleanup.invalidate)(id, (name == "MESSAGE_UPDATE").then_some(d));
+                        }
+                    }
+                    "MESSAGE_DELETE_BULK" => {
+                        if let Some(ids) = d.get("ids") {
+                            for id in ids.as_list().iter().filter_map(Val::snowflake) {
+                                (cleanup.invalidate)(id, None);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let ready_user = (name == "READY")
                 .then(|| d.id_at(&["user", "id"]))
                 .flatten();

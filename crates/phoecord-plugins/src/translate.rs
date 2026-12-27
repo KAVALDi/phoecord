@@ -80,6 +80,7 @@ pub const DELETED_MESSAGES: &str = "PHOECORD_TRANSLATE_DELETED_MESSAGES";
 pub const LOCAL_UPDATE: &str = "PHOECORD_LOCAL_MESSAGE_UPDATE";
 /// The key, beside `op`, `t` and `d`, that marks an update of this plugin until it goes out.
 pub const LOCAL_MARK: &str = "phoecord_translate";
+pub const DISABLE_RESTORE: &str = "phoecord_translate_disable_restore";
 const HOST: &str = "translate-pa.googleapis.com";
 /// Vencord's "some google API key".
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
@@ -116,6 +117,7 @@ const PENDING: usize = 64;
 const CHANNELS: usize = 20_000;
 /// Messages whose text is kept, so Translate can skip the REST round trip on a click.
 const CONTENTS: usize = 4_000;
+const EMBED_CARD_CHARS: usize = 4_000;
 /// How many users' nicks are kept for resolving mentions.
 const USERS: usize = 20_000;
 
@@ -150,6 +152,25 @@ struct Entry {
     request: Option<u64>,
     /// The client text to apply or already shown in place of `about`.
     content: Option<TextPatch>,
+    /// Where an inline update was sent, even after its channel or source cache is full.
+    place: Option<LocalPlace>,
+}
+
+#[derive(Clone, Copy)]
+struct LocalPlace {
+    channel: u64,
+    guild: Option<u64>,
+    account: Option<u64>,
+}
+
+impl LocalPlace {
+    fn new(host: &dyn Host, channel: u64) -> Self {
+        Self {
+            channel,
+            guild: host.channel_guild(channel),
+            account: host.self_id(),
+        }
+    }
 }
 
 impl Entry {
@@ -192,7 +213,6 @@ struct Pending {
 #[derive(Clone)]
 struct CachedText {
     authored: bool,
-    /// Who wrote the message, when its payload said.
     author: Option<u64>,
     text: String,
     from_embed: bool,
@@ -251,10 +271,10 @@ enum TextPatch {
 }
 
 impl CachedText {
-    fn body(text: String, author: Option<u64>) -> Self {
+    fn body(text: String) -> Self {
         Self {
             authored: true,
-            author,
+            author: None,
             text,
             from_embed: false,
             snapshots: None,
@@ -422,6 +442,8 @@ impl EmbedTarget {
 
 struct Messages {
     entries: Bounded<u64, Entry>,
+    undoing: Bounded<u64, (LocalPlace, CachedText)>,
+    disable_restores: Bounded<u64, (LocalPlace, CachedText)>,
     deleted: Bounded<u64, ()>,
     next_request: u64,
     /// By the nonce of the send.
@@ -438,6 +460,34 @@ struct Messages {
 }
 
 impl Messages {
+    fn hide_inline_action(&mut self, id: u64) -> bool {
+        let Some(Entry {
+            shown: MessageTranslation::Translated { can_replace, .. },
+            ..
+        }) = self.entries.get_mut(&id)
+        else {
+            return false;
+        };
+        std::mem::take(can_replace)
+    }
+
+    fn cache_text(&mut self, id: u64, mut text: CachedText) -> bool {
+        if text.author.is_none() {
+            text.author = self
+                .contents
+                .get(&id)
+                .or_else(|| self.entries.get(&id).and_then(|e| e.about.as_ref()))
+                .and_then(|source| source.author);
+        }
+        let evicted = if self.contents.is_full() && self.contents.get(&id).is_none() {
+            self.contents.oldest_first().next().map(|(&id, _)| id)
+        } else {
+            None
+        };
+        self.contents.insert(id, text);
+        evicted.is_some_and(|id| self.hide_inline_action(id))
+    }
+
     fn store(
         &mut self,
         message: u64,
@@ -462,6 +512,7 @@ impl Messages {
                 shown,
                 request: None,
                 content: None,
+                place: None,
             },
         );
         true
@@ -514,6 +565,8 @@ impl Default for Translations {
         Translations {
             messages: Mutex::new(Messages {
                 entries: Bounded::new(MESSAGES),
+                undoing: Bounded::new(MESSAGES),
+                disable_restores: Bounded::new(MESSAGES),
                 deleted: Bounded::new(CHANNELS),
                 next_request: 0,
                 pending: Bounded::new(PENDING),
@@ -579,17 +632,15 @@ impl Translations {
                             .is_some_and(|c| e.about.as_ref().is_none_or(|old| !old.same_source(c)))
                             && (e.about.is_some() || e.request.is_some())
                 });
-                if stale {
-                    messages.entries.remove(&id);
-                }
-                if let Some(mut text) = content {
-                    // A partial update may leave the author out.
-                    text.author = text
-                        .author
-                        .or_else(|| messages.contents.get(&id).and_then(|c| c.author));
-                    messages.contents.insert(id, text);
+                let mut changed = stale;
+                if let Some(text) = content {
+                    changed |= messages.cache_text(id, text);
                 } else if sent {
                     messages.contents.remove(&id);
+                    changed |= messages.hide_inline_action(id);
+                }
+                if stale {
+                    messages.entries.remove(&id);
                 }
                 for channel in message
                     .get("mention_channels")
@@ -609,7 +660,7 @@ impl Translations {
                     remember_user(&mut messages.users, author);
                 }
                 if messages.channels.get(&id) == Some(&channel) {
-                    stale
+                    changed
                 } else {
                     messages.channels.insert(id, channel);
                     true
@@ -827,7 +878,7 @@ impl Translations {
                     original: p.original,
                     source_language: p.source_language,
                 };
-                let about = Some(CachedText::body(p.sent, message.id_at(&["author", "id"])));
+                let about = Some(CachedText::body(p.sent));
                 messages.store(id, about, shown)
             } else {
                 false
@@ -879,17 +930,16 @@ impl Translations {
                     .as_ref()
                     .is_none_or(|c| e.about.as_ref().is_none_or(|old| !old.same_source(c)))
         });
-        if let Some(mut text) = now {
-            // A partial update may leave the author out.
-            text.author = text
-                .author
-                .or_else(|| messages.contents.get(&id).and_then(|c| c.author));
-            messages.contents.insert(id, text);
+        let changed = if let Some(text) = now {
+            messages.cache_text(id, text)
         } else {
             messages.contents.remove(&id);
-        }
+            messages.hide_inline_action(id)
+        };
         if stale {
             messages.entries.remove(&id);
+        }
+        if stale || changed {
             drop(messages);
             self.bump();
         }
@@ -908,11 +958,14 @@ impl Translations {
         }
         let entry = messages.entries.remove(&message)?;
         let original = entry.about.clone().filter(|_| entry.replaced());
+        if let (Some(place), Some(source)) = (entry.place, &original) {
+            messages.undoing.insert(message, (place, source.clone()));
+        }
         if let Some(source) = &original
             && messages.contents.get(&message).is_none()
         {
             // What the way back is checked against ([`Translations::going_out`]).
-            messages.contents.insert(message, source.clone());
+            messages.cache_text(message, source.clone());
         }
         drop(messages);
         self.bump();
@@ -922,12 +975,12 @@ impl Translations {
     fn show_inline(
         &self,
         message: u64,
-        channel: u64,
+        place: LocalPlace,
         own_ids: &[u64],
     ) -> Option<(CachedText, TextPatch)> {
         let mut messages = self.lock();
         if messages.deleted.get(&message).is_some()
-            || messages.channels.get(&message) != Some(&channel)
+            || messages.channels.get(&message) != Some(&place.channel)
         {
             return None;
         }
@@ -958,9 +1011,82 @@ impl Translations {
         let content = entry.content.clone()?;
         *native = true;
         *can_replace = false;
+        entry.place = Some(place);
         drop(messages);
         self.bump();
         Some((source, content))
+    }
+
+    /// Take down translations and queue the local originals when the plugin is turned off.
+    pub fn disable(&self) -> Vec<(Option<u64>, Val)> {
+        let mut messages = self.lock();
+        let originals: Vec<_> = messages
+            .undoing
+            .iter()
+            .filter(|(id, _)| messages.entries.get(id).is_none_or(|e| !e.replaced()))
+            .map(|(&id, (place, source))| (id, *place, source.clone()))
+            .chain(messages.entries.iter().filter_map(|(&id, entry)| {
+                entry.replaced().then_some(())?;
+                Some((id, entry.place?, entry.about.clone()?))
+            }))
+            .collect();
+        messages.entries.clear();
+        messages.undoing.clear();
+        messages.pending.clear();
+        messages.contents.clear();
+        let restores = originals
+            .into_iter()
+            .filter_map(|(id, place, source)| {
+                let mut frame = content_update(place, id, &source, &source.original_patch()?)?;
+                frame.set(DISABLE_RESTORE, Val::Bool(true));
+                messages.disable_restores.insert(id, (place, source));
+                Some((place.account, frame))
+            })
+            .collect();
+        drop(messages);
+        self.bump();
+        restores
+    }
+
+    /// Updates to an original withdraw its queued restore, including while Translate is off.
+    pub fn invalidate_disable_restore(&self, id: u64, update: Option<&Val>) {
+        let mut messages = self.lock();
+        let invalid = |(_, source): &(LocalPlace, CachedText)| {
+            update.is_none_or(|d| {
+                if let Some((key, _)) = source.local_array() {
+                    d.get(key).is_some()
+                } else {
+                    d.get("content").is_some()
+                }
+            })
+        };
+        if messages.disable_restores.get(&id).is_some_and(invalid) {
+            messages.disable_restores.remove(&id);
+        }
+        if messages.undoing.get(&id).is_some_and(invalid) {
+            messages.undoing.remove(&id);
+        }
+    }
+
+    /// Whether a restore queued at disable time still belongs on the wire.
+    pub fn disable_restore_holds(&self, data: &Val) -> bool {
+        let Some(id) = data.id_at(&["id"]) else {
+            return false;
+        };
+        let messages = self.lock();
+        messages
+            .entries
+            .get(&id)
+            .is_none_or(|entry| !entry.replaced())
+            && messages
+                .disable_restores
+                .get(&id)
+                .is_some_and(|(place, source)| {
+                    data.id_at(&["channel_id"]) == Some(place.channel)
+                        && source
+                            .current_text(data)
+                            .is_some_and(|patch| source.original_patch() == Some(patch))
+                })
     }
 
     /// A `MESSAGE_UPDATE` made in this client is about to reach it. One of this plugin's is
@@ -990,10 +1116,14 @@ impl Translations {
                     .get(&id)
                     .and_then(|source| Some((source, source.original_patch()?))),
             };
+            let restore = replaced.is_none();
             return if let Some((source, patch)) = current
                 && source.current_text(d).as_ref() == Some(&patch)
                 && source.write_update(d, &patch)
             {
+                if restore {
+                    messages.undoing.remove(&id);
+                }
                 Verdict::Changed
             } else {
                 Verdict::Drop
@@ -1322,8 +1452,8 @@ fn message_content(m: &Val) -> Option<CachedText> {
     if let Some(text) = m.str_at(&["content"]).filter(|s| !s.trim().is_empty()) {
         return Some(CachedText {
             text: text.to_owned(),
-            from_embed: false,
             author,
+            from_embed: false,
             authored,
             snapshots: None,
             embed: None,
@@ -1338,8 +1468,8 @@ fn message_content(m: &Val) -> Option<CachedText> {
     {
         return Some(CachedText {
             text: text.to_owned(),
-            from_embed: false,
             author,
+            from_embed: false,
             authored: false,
             snapshots: authored.then(|| Arc::new(snapshots.clone())),
             embed: None,
@@ -1347,7 +1477,7 @@ fn message_content(m: &Val) -> Option<CachedText> {
     }
     let embeds = m.get("embeds")?;
     let mut text = String::new();
-    let mut left = 4000;
+    let mut left = EMBED_CARD_CHARS;
     let mut parts = Vec::new();
     let mut add = |index, field, path| {
         let part = EmbedPart { index, field, path };
@@ -1384,11 +1514,16 @@ fn message_content(m: &Val) -> Option<CachedText> {
         add(index, None, &["footer", "text"]);
     }
     let embed = (!parts.is_empty()).then(|| {
-        text = parts
+        let joined = parts
             .iter()
             .filter_map(|part| part.text(embeds))
             .collect::<Vec<_>>()
             .join("\n");
+        text = if parts.len() > 1 {
+            joined.chars().take(EMBED_CARD_CHARS).collect()
+        } else {
+            joined
+        };
         EmbedTarget {
             original: Arc::new(embeds.clone()),
             parts,
@@ -1396,8 +1531,8 @@ fn message_content(m: &Val) -> Option<CachedText> {
     });
     (!text.is_empty()).then_some(CachedText {
         text,
-        from_embed: true,
         author,
+        from_embed: true,
         authored: false,
         snapshots: None,
         embed,
@@ -1442,6 +1577,28 @@ fn remember_name(names: &mut Bounded<u64, String>, item: &Val) {
 
 /// Only the local client receives this partial update. Never submit an edit
 /// request, change the edited timestamp, or replace attachments and reactions.
+fn content_update(
+    place: LocalPlace,
+    id: u64,
+    source: &CachedText,
+    content: &TextPatch,
+) -> Option<Val> {
+    let mut d = Val::Map(Vec::new());
+    d.set("id", Val::Str(id.to_string()));
+    d.set("channel_id", Val::Str(place.channel.to_string()));
+    if let Some(guild) = place.guild {
+        d.set("guild_id", Val::Str(guild.to_string()));
+    }
+    if !source.write_update(&mut d, content) {
+        return None;
+    }
+    let mut frame = Val::Map(Vec::new());
+    frame.set("op", Val::Int(0));
+    frame.set("t", Val::Str("MESSAGE_UPDATE".into()));
+    frame.set("d", d);
+    Some(frame)
+}
+
 fn local_content(
     host: &mut dyn Host,
     channel: u64,
@@ -1449,19 +1606,10 @@ fn local_content(
     source: &CachedText,
     content: &TextPatch,
 ) {
-    let mut d = Val::Map(Vec::new());
-    d.set("id", Val::Str(id.to_string()));
-    d.set("channel_id", Val::Str(channel.to_string()));
-    if let Some(guild) = host.channel_guild(channel) {
-        d.set("guild_id", Val::Str(guild.to_string()));
-    }
-    if !source.write_update(&mut d, content) {
+    let Some(mut frame) = content_update(LocalPlace::new(host, channel), id, source, content)
+    else {
         return;
-    }
-    let mut frame = Val::Map(Vec::new());
-    frame.set("op", Val::Int(0));
-    frame.set("t", Val::Str("MESSAGE_UPDATE".into()));
-    frame.set("d", d);
+    };
     // Something newer may reach the client first: checked again when this one goes out.
     frame.set(LOCAL_MARK, Val::Bool(true));
     host.emit_dispatch(frame);
@@ -2321,15 +2469,14 @@ impl Translate {
                     }
                 };
                 messages.entries.get_mut(&id).expect("pending entry").about = Some(text.clone());
-                messages.contents.insert(id, text.clone());
+                messages.cache_text(id, text.clone());
                 text
             }
         };
-        // Your own message keeps its text: Discord's editor starts from the text the client holds,
-        // so a saved edit would send the translation to everyone.
+        // The editor starts with the displayed text. Own messages must keep the original there.
         let own = source
             .author
-            .is_some_and(|author| host.self_ids().contains(&author));
+            .is_some_and(|id| host.self_ids().contains(&id));
         let inline = self.translations.in_rows() && source.replaceable() && channel != 0 && !own;
         let (result, ready_inline, candidate) = if inline
             && let Some(embed) = source.embed.as_ref().filter(|embed| embed.parts.len() > 1)
@@ -2384,7 +2531,7 @@ impl Translate {
                 || messages
                     .contents
                     .get(&id)
-                    .is_none_or(|c| !c.same_source(&source))
+                    .is_none_or(|c| c.author != source.author || !c.same_source(&source))
                 || messages
                     .channels
                     .get(&id)
@@ -2406,6 +2553,7 @@ impl Translate {
                     shown,
                     request: None,
                     content: candidate.clone(),
+                    place: native.then(|| LocalPlace::new(host, channel)),
                 },
             );
         }
@@ -2568,9 +2716,11 @@ impl Plugin for Translate {
                 channel_id,
             }) => {
                 if self.translations.in_rows()
-                    && let Some((source, content)) =
-                        self.translations
-                            .show_inline(message_id, channel_id, &host.self_ids())
+                    && let Some((source, content)) = self.translations.show_inline(
+                        message_id,
+                        LocalPlace::new(host, channel_id),
+                        &host.self_ids(),
+                    )
                 {
                     local_content(host, channel_id, message_id, &source, &content);
                     host.log("translate: native update queued");
@@ -3074,40 +3224,93 @@ mod tests {
     }
 
     #[test]
-    fn your_own_message_keeps_its_text() {
-        // 70 and 80 are the two accounts signed in.
-        for (author, replaced) in [
-            (None, true),
-            (Some(90), true),
-            (Some(70), false),
-            (Some(80), false),
-        ] {
+    fn your_own_message_only_offers_a_translation_card() {
+        for (author, automatic) in [(70, true), (70, false), (80, true), (80, false)] {
             let (model, p) = with_model();
             model.show_in_rows();
             let mut h = bonjour();
-            replacing(&mut h);
+            h.settings
+                .insert("replaceText".into(), Val::Bool(automatic));
             (h.self_id, h.other_accounts) = (Some(70), vec![80]);
-            let who = match author {
-                None => String::new(),
-                Some(id) => format!(r#","author":{{"id":"{id}"}}"#),
-            };
-            gateway(
-                &p,
-                &mut h,
-                "MESSAGE_CREATE",
-                &format!(r#"{{"id":"5","channel_id":"8","content":"Salut"{who}}}"#),
-            );
-            // An edit whose payload names no author.
+            let body = serde_json::json!({
+                "id":"5", "channel_id":"8", "content":"Salut",
+                "author":{"id":author.to_string()}, "attachments":[{"id":"11","filename":"image.png"}]
+            }).to_string();
+            gateway(&p, &mut h, "MESSAGE_CREATE", &body);
+            // A partial edit does not name its author.
             gateway(&p, &mut h, "MESSAGE_UPDATE", ORIGINAL);
             click(&p, &mut h, 5);
-            let messages = model.lock();
-            let entry = messages.entries.get(&5).unwrap();
-            assert!(matches!(
-                &entry.shown,
-                MessageTranslation::Translated { native, text, .. }
-                    if *native == replaced && text == "Hello"
-            ));
+            assert_eq!(model.get(5), translated("Hello", "French", false));
+            p.on_event(
+                &mut h,
+                Event::Ui(UiEvent::MenuAction {
+                    entry: MENU_SHOW_INLINE,
+                    message_id: 5,
+                    channel_id: 8,
+                }),
+            );
+            assert!(h.dispatched.is_empty());
+            assert!(h.rest_calls.is_empty());
+            assert_eq!(model.content_of(5).as_deref(), Some("Bonjour"));
         }
+    }
+
+    #[test]
+    fn eviction_hides_the_cached_card_action() {
+        let (model, p) = with_model();
+        model.show_in_rows();
+        model.lock().contents = Bounded::new(1);
+        let mut h = bonjour();
+        h.settings.insert("replaceText".into(), Val::Bool(false));
+        gateway(&p, &mut h, "MESSAGE_CREATE", ORIGINAL);
+        click(&p, &mut h, 5);
+        assert_eq!(model.get(5), translated("Hello", "French", true));
+
+        gateway(
+            &p,
+            &mut h,
+            "MESSAGE_CREATE",
+            r#"{"id":"6","channel_id":"8","content":"Another"}"#,
+        );
+        assert_eq!(model.get(5), translated("Hello", "French", false));
+        assert_eq!(
+            model.all(),
+            [(5, translated("Hello", "French", false).unwrap())]
+        );
+    }
+
+    #[test]
+    fn disabling_restores_originals_even_with_an_undo_already_queued() {
+        for undo_first in [false, true] {
+            let (model, p, mut h) = replaced();
+            if undo_first {
+                dismiss(&p, &mut h);
+            }
+            let restores = model.disable();
+            assert!(model.all().is_empty());
+            assert_eq!(restores.len(), 1);
+            let d = restores[0].1.get("d").unwrap();
+            assert_eq!(d.str_at(&["content"]), Some("Bonjour"));
+            assert!(model.disable_restore_holds(d));
+            model.invalidate_disable_restore(5, Some(&j(r#"{"attachments":[]}"#)));
+            assert!(model.disable_restore_holds(d));
+            model.invalidate_disable_restore(5, Some(&j(r#"{"content":"A newer edit"}"#)));
+            assert!(!model.disable_restore_holds(d));
+        }
+    }
+
+    #[test]
+    fn a_multi_field_embed_caps_the_fallback_but_keeps_original_fields() {
+        let description = "a".repeat(4096);
+        let message = serde_json::json!({
+            "embeds":[{"type":"rich","description":description, "footer":{"text":"Footer"}}]
+        });
+        let source = message_content(&j(&message.to_string())).unwrap();
+        assert_eq!(source.text.chars().count(), EMBED_CARD_CHARS);
+        let Some(TextPatch::Embed(fields)) = source.original_patch() else {
+            panic!("expected embedded fields");
+        };
+        assert_eq!(fields, [description, "Footer".to_owned()]);
     }
 
     fn dismiss(p: &Translate, h: &mut Rec) {
@@ -4336,7 +4539,7 @@ mod tests {
         );
         model.lock().store(
             10,
-            Some(CachedText::body("Hello".into(), None)),
+            Some(CachedText::body("Hello".into())),
             translated("Ciao", "English", false).unwrap(),
         );
         model.updated(&j(r#"{"id":"10","embeds":[{"title":"preview"}]}"#));

@@ -353,6 +353,16 @@ mod tests {
         engine
             .chain
             .set_enabled(["translate".into(), "message_logger".into()]);
+        let restores = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let out = restores.clone();
+        let disabled = model.clone();
+        let invalidated = model.clone();
+        let validated = model.clone();
+        engine.set_translate_cleanup(
+            move || *out.lock().unwrap() = disabled.disable(),
+            move |id, update| invalidated.invalidate_disable_restore(id, update),
+            move |data| validated.disable_restore_holds(data),
+        );
         let input = Val::from_json(
             serde_json::json!({"op":0,"t":"MESSAGE_CREATE","d":{"id":"5","channel_id":"8","content":"Hello","author":{"id":"3"},"type":0}}),
         );
@@ -436,8 +446,35 @@ mod tests {
             event("MESSAGE_UPDATE", "Goodbye");
             assert!(!engine.local_goes_out(&mut queued), "undo: {undo}");
         }
-        // With the plugin off nobody knows whether its update holds; other payloads go out.
-        engine.chain.set_enabled(["message_logger".into()]);
+        for id in [9_u64, 10] {
+            engine.on_dispatch(Val::from_json(serde_json::json!({"op":0,"t":"MESSAGE_CREATE","d":{
+                "id":id.to_string(),"channel_id":"8","content":"Hello","author":{"id":"3"},"type":0
+            }})));
+            let mut effect = engine
+                .menu_action("translate", MENU_TRANSLATE, msg(8, id))
+                .unwrap();
+            assert!(engine.local_goes_out(&mut effect.locals[0]));
+        }
+        let mut off = (*engine.cfg()).clone();
+        off.set_enabled("translate", false).unwrap();
+        off.set_enabled("message_logger", true).unwrap();
+        engine.apply(off);
+        assert!(model.all().is_empty());
+        engine.on_dispatch(Val::from_json(
+            serde_json::json!({"op":0,"t":"MESSAGE_UPDATE","d":{
+                "id":"10","channel_id":"8","content":"Newer text"
+            }}),
+        ));
+        let queued = std::mem::take(&mut *restores.lock().unwrap());
+        assert_eq!(queued.len(), 2);
+        for (_, mut frame) in queued {
+            let valid = frame.id_at(&["d", "id"]) == Some(9);
+            assert_eq!(engine.local_goes_out(&mut frame), valid);
+            assert!(frame.get(crate::TRANSLATE_DISABLE_RESTORE).is_none());
+            assert_eq!(frame.str_at(&["d", "content"]), Some("Hello"));
+        }
+
+        // A pending translation is dropped while disabled, but unrelated updates still go out.
         let mut update = Val::from_json(
             serde_json::json!({"op":0,"t":"MESSAGE_UPDATE","d":{"id":"7","content":"x"}}),
         );
@@ -454,6 +491,7 @@ mod tests {
         assert_eq!(crate::TRANSLATE_DELETED, translate::DELETED_MESSAGES);
         assert_eq!(crate::TRANSLATE_LOCAL_UPDATE, translate::LOCAL_UPDATE);
         assert_eq!(crate::TRANSLATE_MARK, translate::LOCAL_MARK);
+        assert_eq!(crate::TRANSLATE_DISABLE_RESTORE, translate::DISABLE_RESTORE);
     }
 
     #[test]
