@@ -1250,6 +1250,7 @@ phoenix-translate-from = Çevrildi, kaynak dil: { $language }
 phoenix-translate-failed = Çevrilemedi: { $error }
 phoenix-translate-dismiss = Kapat
 phoenix-translate-copy = Kopyala
+phoenix-translate-show-inline = Çeviriyi mesajda göster
 phoenix-translate-original = Orijinal
 phoenix-translate-mark = çevrildi
 phoenix-translate-button = Çevir

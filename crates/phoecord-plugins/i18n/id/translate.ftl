@@ -13,6 +13,7 @@ translate-failed = Tidak dapat menerjemahkan: { $error }
 menu-auto-translate = Terjemahkan otomatis pesan kamu
 menu-translate = Terjemahkan pesan
 menu-dismiss-translation = Sembunyikan terjemahan
+menu-show-translation-inline = Tampilkan terjemahan di pesan
 window-channel = Target untuk channel ini
 window-guild = Target untuk server ini
 window-scope-hint = Terjemahan pesan memakai pengaturan channel, lalu server, lalu global. Masukkan - untuk mereset penimpaan.
@@ -33,7 +34,7 @@ language-interface = Bahasa antarmuka Discord
 window-save = Simpan
 window-close = Tutup
 window-not-here = Jendela Terjemahkan memerlukan PhoeCord di dalam Phoenix; gunakan tab pengaturan atau /phoecord translate.
-setting-replace-text = Ganti teks pesan dengan terjemahannya jika aman; mengedit pesan kamu sendiri lalu dimulai dari terjemahan
+setting-replace-text = Tampilkan terjemahan di pesan pengguna lain jika didukung
 setting-quick-translate = Tombol terjemahan saat diarahkan kursor
 setting-show-button = Tampilkan tombol di kolom chat
 

@@ -1250,6 +1250,7 @@ phoenix-translate-from = Diterjemahkan dari { $language }
 phoenix-translate-failed = Gagal menerjemahkan: { $error }
 phoenix-translate-dismiss = Tutup
 phoenix-translate-copy = Salin
+phoenix-translate-show-inline = Tampilkan terjemahan di pesan
 phoenix-translate-original = Asli
 phoenix-translate-mark = diterjemahkan
 phoenix-translate-button = Terjemahkan

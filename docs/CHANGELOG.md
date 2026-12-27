@@ -4,6 +4,10 @@ All notable changes to the project ([Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+### Changed
+
+- Translate defaults to replacing supported messages from other people locally. Your own messages use a card. Turning off Translate restores the originals. Translate can also replace forwarded text and rich embed fields. If a translation appears in a card, its show-in-message action uses the cached result when available. The original can be restored from the row or toolbar.
+
 ### Added
 
 - **BetterFolders** is back, now as in Vencord: an open server folder shows its servers in a column of its own beside the server list, and the column goes when no folder is open. Vencord's settings close the other folders when you open one, close all on Home or on a server without a folder, open a server's folder when you go to it, and more. Off by default, needs a restart of Discord. With HorizontalServerList on there is no column: the row shows an open folder's servers itself.

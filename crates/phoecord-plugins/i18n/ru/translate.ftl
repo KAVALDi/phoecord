@@ -34,7 +34,7 @@ language-interface = Язык интерфейса Discord
 window-save = Сохранить
 window-close = Закрыть
 window-not-here = Окну перевода нужен PhoeCord внутри Phoenix; используйте вкладку настроек или /phoecord translate.
-setting-replace-text = Заменять текст чужих сообщений переводом, если это поддерживается
+setting-replace-text = Показывать перевод в чужих сообщениях, если подстановка поддерживается
 setting-quick-translate = Кнопка перевода при наведении
 setting-show-button = Показывать кнопку в панели чата
 
